@@ -90,4 +90,5 @@ pip install -e '.[dev]'
 pytest
 ```
 
-They start real containers.
+They start real containers, so Docker must be running. They have passed on Linux
+and on Windows 11 with Docker Desktop.
