@@ -1,0 +1,895 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>agentbox timeline</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 26 26'%3E%3Crect x='1' y='5' width='24' height='16' rx='4' fill='%23ff5b1f'/%3E%3Ccircle cx='8.5' cy='13' r='3'/%3E%3Ccircle cx='17.5' cy='13' r='3'/%3E%3C/svg%3E">
+<style nonce="__NONCE__">
+:root {
+  color-scheme: light;
+  --ink: #1c1310; --paper: #ffffff; --orange: #ff5b1f; --orange-soft: #ffc3a8;
+  --peach: #ffe9df; --muted: #63534c; --on-ink: #e6dad4; --prompt: #ff9a70;
+  --line: #d9cfca; --control: #8a7a73; --sand: #f6f1ee; --blue: #1557c0;
+  --add-bg: #e3edfc; --add-ink: #0d3a80; --del-bg: #ffe1d4; --del-ink: #7d2400;
+  --sans: "Schibsted Grotesk", "Segoe UI", system-ui, sans-serif;
+  --mono: "JetBrains Mono", Consolas, ui-monospace, monospace;
+  --side: clamp(16px, 2.5vw, 36px);
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; background: var(--paper); color: var(--ink); font: 16px/1.5 var(--sans); }
+h1, h2, h3, p, pre, ul { margin: 0; }
+pre, code { font-family: var(--mono); font-size: 14px; line-height: 1.6; }
+button, select { font: inherit; color: inherit; }
+button { cursor: pointer; }
+button:disabled { cursor: not-allowed; opacity: .6; }
+:focus-visible { outline: 3px solid var(--blue); outline-offset: 2px; }
+.strip :focus-visible { outline-color: var(--ink); outline-offset: -3px; }
+.bar :focus-visible, .box:focus-visible, .box :focus-visible { outline-color: #fff; }
+.box:focus-visible { outline-offset: -5px; }
+h2:focus-visible, h3:focus-visible { outline-offset: 4px; }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.skip { position: absolute; left: 16px; top: -80px; z-index: 2; padding: 10px 14px; background: var(--paper); border-radius: 8px; }
+.skip:focus { top: 8px; }
+.muted { color: var(--muted); }
+
+.btn { min-height: 46px; padding: 0 18px; border: 1px solid var(--ink); border-radius: 8px; background: transparent; font-weight: 600; }
+.btn.dark { background: var(--ink); color: #fff; }
+.row { display: flex; flex-wrap: wrap; gap: 10px; }
+
+header { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 20px; padding: 14px var(--side); }
+.brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 18px; }
+h1 { flex: 1 1 240px; min-width: 0; font-size: 18px; font-weight: 500; overflow-wrap: anywhere; }
+.status { display: flex; align-items: center; gap: 8px; font-weight: 600; }
+.dot { width: 10px; height: 10px; border-radius: 50%; background: var(--blue); }
+.dot.hot { background: var(--orange); }
+select { min-height: 44px; width: 260px; max-width: 100%; padding: 0 10px; border: 1px solid var(--control); border-radius: 8px; background: var(--paper); font-weight: 600; text-overflow: ellipsis; }
+
+.strip { padding: 20px var(--side) 18px; background: var(--orange); }
+.tape-row { display: flex; gap: 12px; }
+.labels { flex: none; width: 74px; font-size: 14px; font-weight: 600; line-height: 1.2; }
+.labels div:nth-child(1) { height: 34px; padding-top: 8px; }
+.labels div:nth-child(2) { height: 76px; padding-top: 22px; }
+.labels div:nth-child(3) { height: 26px; padding-top: 5px; }
+.tape-scroll { flex: 1 1 0; min-width: 0; overflow-x: auto; scrollbar-color: var(--ink) transparent; scrollbar-width: thin; }
+.tape { display: flex; width: max-content; min-width: 100%; background: linear-gradient(var(--ink), var(--ink)) 0 72px / 100% 1px no-repeat; }
+.tape > * { flex: 1 1 0; min-width: 28px; height: 136px; }
+.tape button { padding: 0; border: 0; border-radius: 6px; background: transparent; }
+.tape button[aria-current] { background: var(--orange-soft); }
+.tape button.undone > span { opacity: .45; }
+.tape button > span { display: flex; justify-content: center; }
+.t-cmd { height: 34px; align-items: center; }
+.t-cmd i { width: 62%; height: 16px; border: 2px solid var(--ink); border-radius: 3px; background: var(--ink); }
+.t-cmd i.hollow { background: transparent; }
+.t-up { height: 38px; align-items: flex-end; }
+.t-up i { width: 38%; background: var(--ink); }
+.t-down { height: 38px; align-items: flex-start; }
+.t-down i { width: 38%; background: #fff; border: 2px solid var(--ink); }
+.t-n { height: 26px; font-size: 14px; font-weight: 600; line-height: 24px; }
+.key { margin: 8px 0 0 86px; font-size: 14px; }
+
+.bar { display: flex; flex-wrap: wrap; align-items: center; gap: 16px 32px; padding: 22px var(--side); background: var(--ink); color: #fff; }
+.bar > div:first-child { flex: 1 1 380px; min-width: 0; }
+.bar h2 { font-size: 24px; line-height: 1.2; font-weight: 600; }
+.bar p { margin-top: 6px; color: var(--on-ink); }
+.bar .btn { padding: 0 20px; border-color: #fff; }
+.bar .btn.go { background: var(--orange); border-color: var(--orange); color: var(--ink); font-weight: 700; }
+
+main { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 28px 36px; padding: 28px var(--side) 48px; }
+main > * { min-width: 0; }
+.steps { flex: 1 1 310px; }
+.details { flex: 999 1 460px; }
+.side { flex: 1 1 270px; }
+.filters { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+.filters button { min-height: 44px; padding: 0 13px; border: 1px solid var(--control); border-radius: 8px; background: var(--paper); font-size: 15px; font-weight: 600; }
+.filters button[aria-pressed="true"] { background: var(--ink); border-color: var(--ink); color: #fff; }
+#new { width: 100%; margin-bottom: 12px; }
+.list { border-top: 1px solid var(--line); }
+.list button { display: flex; gap: 12px; width: 100%; min-height: 44px; padding: 11px 10px; border: 0; border-bottom: 1px solid var(--line); background: var(--paper); text-align: left; }
+.list button:focus-visible, .files button:focus-visible { outline-offset: -3px; }
+.list button[aria-current] { background: var(--peach); }
+.list .n { flex: none; min-width: 24px; font-weight: 700; }
+.list .what { flex: 1 1 0; min-width: 0; }
+.list .title { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; font-weight: 600; line-height: 1.3; overflow-wrap: anywhere; }
+.list .undone .title { text-decoration: line-through; }
+.list .note { display: block; margin-top: 2px; font-size: 14px; color: var(--muted); }
+.list .time { flex: none; font-size: 14px; color: var(--muted); }
+.list + p { padding: 14px 10px; }
+
+.head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 14px 24px; }
+.head > div:first-child { flex: 1 1 280px; min-width: 0; }
+.head h2 { font-size: 30px; line-height: 1.12; font-weight: 700; overflow-wrap: anywhere; }
+.head p { margin-top: 6px; color: var(--muted); }
+#undo p { max-width: 200px; margin: 0; font-size: 14px; }
+.panel { margin-top: 18px; padding: 18px 20px; background: var(--peach); border-radius: 10px; }
+.panel h3 { font-size: 18px; }
+.panel p { margin: 6px 0 14px; }
+.panel ul { padding-left: 20px; overflow-wrap: anywhere; }
+.panel > :last-child { margin-bottom: 0; }
+#message:not(:empty) { margin-top: 18px; padding: 12px 16px; border: 1px solid var(--control); border-radius: 10px; overflow-wrap: anywhere; }
+h3 { font-size: 16px; }
+#body > h3 { margin: 26px 0 8px; }
+#body > p { overflow-wrap: anywhere; }
+.box { max-height: 560px; padding: 16px 18px; overflow: auto; background: var(--ink); color: #fff; border-radius: 10px; }
+.box pre + pre, .box pre + h4, .box h4 + pre { margin-top: 8px; }
+.box pre.out { color: var(--on-ink); }
+.box h4 { margin: 0; font-size: 14px; color: var(--prompt); }
+.box .prompt { color: var(--prompt); }
+.diff { margin-bottom: 14px; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+.diff .name { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 16px; padding: 10px 14px; font-weight: 600; }
+.diff .name > * { min-width: 0; overflow-wrap: anywhere; }
+.diff .name span { font-weight: 500; color: var(--muted); }
+.lines { padding: 6px 0; overflow-x: auto; border-top: 1px solid var(--line); }
+.lines > div { width: max-content; min-width: 100%; }
+.lines pre { min-height: 1.6em; padding: 0 14px; }
+.lines .add { background: var(--add-bg); color: var(--add-ink); }
+.lines .del { background: var(--del-bg); color: var(--del-ink); }
+.lines .gap { color: var(--muted); background: var(--sand); }
+.diff > .btn { margin: 0 14px 12px; }
+
+.side h3 { margin-bottom: 8px; }
+.files { border-top: 1px solid var(--line); }
+.files > div { border-bottom: 1px solid var(--line); }
+.files button { display: flex; justify-content: space-between; align-items: center; gap: 12px; width: 100%; min-height: 44px; padding: 8px 4px; border: 0; background: transparent; text-align: left; font-weight: 500; }
+.files button span { min-width: 0; overflow-wrap: anywhere; }
+.files button span + span { flex: none; font-size: 14px; font-weight: 400; color: var(--muted); }
+.view { max-height: 280px; margin-bottom: 10px; padding: 10px 12px; overflow: auto; background: var(--sand); border-radius: 8px; overflow-wrap: anywhere; font-size: 14px; }
+.view pre { font-size: 13px; line-height: 1.55; overflow-wrap: normal; }
+.side .btn { margin-top: 12px; }
+
+.blank { max-width: 640px; padding: 48px var(--side); }
+.blank h2 { font-size: 30px; line-height: 1.12; }
+.blank p { margin: 10px 0 16px; }
+.blank .box { flex: 1 1 260px; padding: 10px 16px; }
+
+/* With the steps beside the details, both stay in reach in a long run. */
+@media (min-width: 861px) {
+  .steps { position: sticky; top: 16px; }
+  .list { max-height: max(320px, calc(100vh - 110px)); overflow-y: auto; }
+}
+@media (max-width: 520px) {
+  .labels { width: 62px; }
+  .key { margin-left: 0; }
+  select { width: 100%; }
+}
+</style>
+</head>
+<body>
+<a class="skip" href="#title" id="skip">Skip to step details</a>
+<header>
+  <div class="brand">
+    <svg width="26" height="26" viewBox="0 0 26 26" aria-hidden="true"><rect x="1" y="5" width="24" height="16" rx="4" fill="#ff5b1f"></rect><circle cx="8.5" cy="13" r="3" fill="#1c1310"></circle><circle cx="17.5" cy="13" r="3" fill="#1c1310"></circle></svg>
+    agentbox
+  </div>
+  <h1 id="name">Timeline</h1>
+  <div class="status"><span class="dot" id="dot" aria-hidden="true"></span><span role="status" id="status">Connecting…</span></div>
+  <select id="runs" aria-label="Run" hidden></select>
+</header>
+
+<section class="blank" id="blank" hidden></section>
+
+<div id="app" hidden>
+  <section class="strip" aria-label="Recording">
+    <div class="tape-row">
+      <div class="labels" aria-hidden="true"><div>Commands</div><div>Lines<br>changed</div><div>Step</div></div>
+      <div class="tape-scroll" id="scroll"><div class="tape" id="tape" role="toolbar" aria-label="Steps, oldest first. Use the arrow keys to move."></div></div>
+    </div>
+    <p class="key">Black bars are lines added, white bars are lines removed. An outlined command failed or is still running.</p>
+  </section>
+
+  <section class="bar" id="deleted" aria-label="Deleted files" hidden></section>
+
+  <main>
+    <section class="steps" aria-label="Steps">
+      <div class="filters" id="filters" role="group" aria-label="Filter steps"></div>
+      <button type="button" class="btn dark" id="new" hidden></button>
+      <div class="list" id="list"></div>
+      <p class="muted" id="none" hidden>No steps match this filter.</p>
+    </section>
+
+    <section class="details" aria-label="Step details">
+      <div class="head">
+        <div><h2 id="title" tabindex="-1"></h2><p id="when"></p></div>
+        <div id="undo"></div>
+      </div>
+      <div id="confirm"></div>
+      <div id="message" role="status"></div>
+      <div id="body"></div>
+    </section>
+
+    <aside class="side" id="side" aria-label="Workspace"></aside>
+  </main>
+</div>
+
+<script nonce="__NONCE__">
+"use strict";
+// Everything about a run comes from an untrusted sandbox. It only ever reaches
+// the page as text (textContent) or as a number.
+
+const $ = (id) => document.getElementById(id);
+const MAX_LINES = 400, MAX_FILES = 200, MAX_TEXT = 200000, KEEP = 50;
+const smooth = () => (matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth");
+
+function el(tag, props = {}, ...children) {
+  const node = document.createElement(tag);
+  for (const [key, value] of Object.entries(props)) {
+    if (key === "text") node.textContent = value;
+    else if (key === "class") node.className = value;
+    else if (key.startsWith("on")) node.addEventListener(key.slice(2), value);
+    else node.setAttribute(key, value);
+  }
+  node.append(...children.filter((c) => c !== null && c !== undefined));
+  return node;
+}
+const button = (text, onclick, cls = "btn") => el("button", { type: "button", class: cls, text, onclick });
+
+// Change the page only where something is different, so that focus, scrolling
+// and selected text survive the updates that come every second.
+function text(node, value) { if (node.textContent !== value) node.textContent = value; }
+function show(node, on) { if (node.hidden === on) node.hidden = !on; }
+function build(node, key, make) {
+  if (node.dataset.key === key) return false;
+  node.dataset.key = key;
+  node.replaceChildren(...make().filter(Boolean));
+  return true;
+}
+
+// -- text ------------------------------------------------------------------
+
+const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+const clock = (iso) => new Date(iso).toLocaleTimeString("en-GB", { hour12: false });
+const size = (n) => (n < 1024 ? plural(n, "byte") : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1048576).toFixed(1)} MB`);
+const cut = (s, n) => (s.length > n ? s.slice(0, n) + "…" : s);
+
+// Characters that are invisible, or that reorder the text around them, could
+// make a command look like a different one. Show their codes instead.
+const HIDDEN = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u00ad\u061c\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/g;
+const plain = (s) => s.replace(HIDDEN, (c) => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"));
+const oneLine = (s) => plain(s.replace(/\s+/g, " ").trim());
+const output = (s) => plain(s.replace(/\r\n/g, "\n").replace(/\x1b\[[0-9;]*m/g, ""));
+
+const quote = (s) => (/^[\w@%+=:,.\/-]+$/.test(s) ? s : "'" + s.replace(/'/g, "'\"'\"'") + "'");
+const command = (s) => (typeof s.command === "string" ? s.command : (s.command || []).map(quote).join(" "));
+
+function title(s) {
+  switch (s.kind) {
+    case "start": return "Starting files";
+    case "write": return "Wrote " + oneLine(s.command);
+    case "undo": return `You went back to step ${s.target_step}`;
+    case "reset": return "The sandbox was reset";
+    case "resume": return "Started a new sandbox";
+    default: return cut(oneLine(s.title || command(s)), 160);
+  }
+}
+const total = (c) => (c ? c.added + c.edited + c.deleted : 0);
+const failed = (s) => ["failed", "timed_out", "interrupted"].includes(s.status);
+
+function note(s, gone) {
+  if (gone.has(s.number)) return "Undone";
+  if (s.status === "running") return "Running";
+  if (s.status === "timed_out") return "Timed out";
+  if (s.status === "interrupted") return "Interrupted";
+  if (s.status === "failed") return "Failed";
+  if (!s.changes) return "Files not saved";
+  if (s.changes.deleted && s.changes.deleted === total(s.changes)) return plural(s.changes.deleted, "file") + " deleted";
+  return total(s.changes) ? plural(total(s.changes), "file") + " changed" : "No file changes";
+}
+
+function result(s) {
+  if (s.status === "running") return `Running for ${Math.max(0, Math.round((Date.now() - new Date(s.started_at)) / 1000))} s.`;
+  if (s.status === "timed_out") return "Timed out and was stopped.";
+  if (s.status === "interrupted") return "Interrupted.";
+  if (s.status === "failed") return s.kind === "write" ? "Failed." : `Failed with exit code ${s.exit_code}.`;
+  return "Finished without errors.";
+}
+
+// -- state -----------------------------------------------------------------
+
+let token = null;
+let runs = null;        // null until the first answer
+let offline = false;
+let filter = "All";
+let run, steps, sel, seen, details, detailError, diffs, asking, restoring, message, openAsk;
+const loading = new Set();
+const cells = new Map(), rows = new Map();
+
+function openRun(next) {
+  run = next;
+  steps = new Map();
+  sel = null;           // the chosen step
+  seen = -1;            // the newest step when the owner last chose one
+  details = new Map();  // finished steps never change, so their details are kept
+  detailError = null;
+  diffs = new Map();
+  asking = null;        // the step that the undo confirmation is about
+  restoring = false;
+  message = "";
+  cells.clear(); rows.clear();
+  $("tape").replaceChildren(); $("list").replaceChildren();
+  if (run) sessionStorage.setItem("run", run.id);
+}
+
+const newest = () => (steps.size ? Math.max(...steps.keys()) : -1);
+const running = () => [...steps.values()].find((s) => s.status === "running");
+
+function undone() {
+  // Walk back from the last step: an undo jumps to its target, and any other
+  // step goes to the one before. Steps never visited are undone.
+  const left = new Set(steps.keys());
+  for (let at = newest(); at >= 0;) {
+    left.delete(at);
+    const s = steps.get(at);
+    at = s && s.kind === "undo" ? s.target_step : at - 1;
+  }
+  return left;
+}
+
+const diffKey = () => `${newest()}:${sel}`;
+// true or false, or null while the server hasn't answered yet
+function canUndo() {
+  const s = steps.get(sel);
+  if (!s || running() || !s.snapshot_complete || sel === newest()) return false;
+  const diff = diffs.get(diffKey());
+  return diff ? total(diff.changes) > 0 || !diff.complete : null;
+}
+
+// -- server ----------------------------------------------------------------
+
+async function call(path, options = {}) {
+  let response;
+  try {
+    response = await fetch(path, { ...options, cache: "no-store", headers: { Authorization: "Bearer " + token } });
+  } catch {
+    throw Object.assign(new Error("Can't reach the server"), { offline: true });
+  }
+  if (response.ok) return response;
+  if (response.status === 401) { token = null; sessionStorage.removeItem("token"); }
+  let reason = response.statusText;
+  try { reason = (await response.json()).error || reason; } catch { /* not JSON */ }
+  throw Object.assign(new Error(reason), { status: response.status });
+}
+const get = async (path) => (await call(path, { signal: AbortSignal.timeout(20000) })).json();
+
+// File names that aren't UTF-8 arrive as lone surrogates, one for each odd byte.
+const encodePath = (path) => [...path].map((c) => (/^[\udc80-\udcff]$/.test(c)
+  ? "%" + (c.charCodeAt(0) - 0xdc00).toString(16) : encodeURIComponent(c))).join("");
+
+let timer, turn = 0, wait = 1000, runsAt = 0;
+
+async function poll() {
+  clearTimeout(timer);
+  const mine = ++turn;
+  let delay = document.hidden ? 5000 : 1000;
+  if (token) {
+    try {
+      if (!runs || Date.now() - runsAt > 5000) {
+        runs = await get("/runs");
+        runsAt = Date.now();
+        if (!run || !runs.some((r) => r.id === run.id)) {
+          const last = sessionStorage.getItem("run");
+          const lost = run;
+          openRun(runs.find((r) => r.id === last) || runs[0] || null);
+          if (lost) message = "The run you were looking at was deleted.";
+        }
+      }
+      if (run) await update();
+      offline = false;
+      wait = 1000;
+    } catch (error) {
+      if (error.status === 404) runs = null;  // the run was deleted
+      else if (error.status !== 401) {
+        offline = true;
+        wait = delay = Math.min(wait * 2, 10000);
+      }
+    }
+  }
+  if (mine !== turn) return;  // a newer poll has taken over
+  render();
+  if (token) timer = setTimeout(poll, delay);
+}
+
+async function update() {
+  const id = run.id, before = newest();
+  // Ask again from the first unfinished step, or its result would never arrive.
+  const open = running();
+  const data = await get(`/runs/${id}/steps?after=${open ? open.number - 1 : before}`);
+  if (!run || run.id !== id) return;
+  for (const s of data.steps) steps.set(s.number, s);
+  if (sel === null || (sel === before && !asking)) sel = seen = newest();
+}
+
+async function load(key, path, done, fail) {
+  if (loading.has(key)) return;
+  loading.add(key);
+  const id = run.id;
+  try {
+    const data = await get(path);
+    if (run && run.id === id) done(data);
+  } catch (error) {
+    // When offline, the next poll that works asks again.
+    if (error.offline || error.name === "TimeoutError") offline = true;
+    else if (error.status !== 401 && run && run.id === id) fail(error);
+  } finally {
+    loading.delete(key);
+  }
+  render();
+}
+
+function keep(map, key, value) {
+  map.set(key, value);
+  if (map.size > KEEP) map.delete(map.keys().next().value);
+}
+
+function fetchMissing() {
+  const s = steps.get(sel);
+  if (!s || !token || offline) return;
+  if (s.status !== "running" && !details.has(sel) && detailError?.step !== sel) {
+    const n = sel;
+    load(`${run.id}/${n}`, `/runs/${run.id}/steps/${n}`, (d) => keep(details, n, d),
+      (error) => { detailError = { step: n, reason: error.message }; });
+  }
+  if (canUndo() === null) {
+    const key = diffKey();
+    load(`${run.id}/${key}`, `/runs/${run.id}/diff?from=${newest()}&to=${sel}`, (d) => keep(diffs, key, d),
+      (error) => {
+        keep(diffs, key, { changes: null, complete: true });
+        message = "Couldn't work out what undoing would change: " + plain(error.message);
+      });
+  }
+}
+
+// -- actions ---------------------------------------------------------------
+
+function choose(n, focus) {
+  if (restoring) return;
+  sel = n;
+  seen = newest();
+  asking = null;
+  message = "";
+  detailError = null;
+  render();
+  const heading = $("title");
+  if (focus || matchMedia("(max-width: 860px)").matches) {
+    heading.focus({ preventScroll: true });
+    heading.scrollIntoView({ behavior: smooth() });
+  } else if (heading.getBoundingClientRect().top < 0) heading.scrollIntoView({ behavior: smooth() });
+}
+
+function ask() {
+  asking = sel;
+  message = "";
+  render();
+  const heading = $("confirm").querySelector("h3");
+  if (heading) { heading.focus({ preventScroll: true }); heading.scrollIntoView({ behavior: smooth(), block: "nearest" }); }
+}
+
+function cancel() {
+  asking = null;
+  render();
+  ($("undo").querySelector("button") || $("title")).focus();
+}
+
+async function restore() {
+  const id = run.id, to = asking;
+  restoring = true;
+  message = "";
+  render();
+  try {
+    const step = await (await call(`/runs/${id}/undo`, { method: "POST", body: JSON.stringify({ to }) })).json();
+    if (run?.id !== id) return;
+    restoring = false;
+    steps.set(step.number, step);
+    filter = "All";
+    choose(step.number, true);
+    poll();
+  } catch (error) {
+    if (run?.id !== id) return;
+    restoring = false;
+    asking = null;
+    message = error.offline
+      ? "Lost the connection before the server answered. The newest step shows whether the files were restored."
+      : `Nothing was changed. ${plain(error.message)}`;
+    render();
+    $("title").focus();
+  }
+}
+
+// -- drawing ---------------------------------------------------------------
+
+function render() {
+  const live = Boolean(token && run && steps.size);
+  show($("app"), live);
+  show($("runs"), Boolean(token && runs && runs.length));
+  show($("blank"), !token || Boolean(runs && !runs.length));
+  show($("skip"), live);
+  drawBlank();
+  drawRuns();
+  const active = running(), last = steps?.get(newest());
+  const status = !token ? "Not connected" : offline ? "Disconnected" : !runs ? "Connecting…" : !last ? "Ready"
+    : active ? `Running step ${active.number}` : last.kind === "undo" ? "Files restored"
+    : ["failed", "timed_out"].includes(last.status) ? "Last command failed" : "Ready";
+  text($("status"), status);
+  $("dot").className = "dot" + (/^(Not|Disc|Last)/.test(status) ? " hot" : "");
+  text($("name"), live ? plain(run.name) : "Timeline");
+  if (!live) return;
+
+  if (asking !== null && !restoring) {
+    const possible = canUndo();
+    if (possible === false) {
+      message = active ? `Step ${active.number} started, so the files can't be restored right now.`
+        : `The files already match step ${asking}.`;
+      const had = $("confirm").contains(document.activeElement);
+      asking = null;
+      if (had) $("title").focus();
+    }
+  }
+  const gone = undone();
+  drawTape(gone);
+  drawDeleted(gone);
+  drawList(gone);
+  drawDetails();
+  drawSide();
+  fetchMissing();
+}
+
+function drawBlank() {
+  build($("blank"), !token ? "token" : "runs", () => {
+    if (!token) {
+      return [el("h2", { text: "Open the link printed by agentbox serve" }),
+        el("p", { text: "It holds the token that lets this page read your runs. A restarted server may print a new one." })];
+    }
+    const copy = button("Copy", async () => {
+      try { await navigator.clipboard.writeText("agentbox start"); copy.textContent = "Copied"; }
+      catch { getSelection().selectAllChildren(line); copy.textContent = "Press Ctrl+C"; }
+    });
+    const line = el("pre", { text: "agentbox start" });
+    return [el("h2", { text: "No runs yet" }), el("p", { text: "Start one, and its steps appear here." }),
+      el("div", { class: "row" }, el("div", { class: "box" }, line), copy)];
+  });
+}
+
+function drawRuns() {
+  const list = runs || [];
+  build($("runs"), JSON.stringify(list.map((r) => [r.id, r.name])), () => list.map((r) => {
+    const when = new Date(r.created_at);
+    return el("option", { value: r.id, text: `${plain(r.name)}, ${when.toLocaleDateString("en-GB", { day: "numeric", month: "short" })} ${clock(when).slice(0, 5)}` });
+  }));
+  if (run && $("runs").value !== run.id) $("runs").value = run.id;
+}
+
+function mark(node, on) {
+  if (on) node.setAttribute("aria-current", "step");
+  else node.removeAttribute("aria-current");
+}
+
+// Pixels for a number of lines, so that one line and a thousand both show.
+const height = (lines) => (lines ? Math.min(36, 5 + 7 * Math.sqrt(lines)) : 0) + "px";
+
+function drawTape(gone) {
+  const tape = $("tape"), scroll = $("scroll");
+  let added = false;
+  for (const s of [...steps.values()].sort((a, b) => a.number - b.number)) {
+    let cell = cells.get(s.number);
+    if (!cell) {
+      cell = el("button", { type: "button", onclick: () => choose(s.number) },
+        el("span", { class: "t-cmd" }, el("i")), el("span", { class: "t-up" }, el("i")),
+        el("span", { class: "t-down" }, el("i")), el("span", { class: "t-n", text: s.number }));
+      cells.set(s.number, cell);
+      tape.insertBefore(cell, tape.querySelector("div"));
+      added = true;
+    }
+    const [cmd, up, down] = cell.querySelectorAll("i");
+    cmd.className = s.status === "ok" ? "" : "hollow";
+    up.style.height = height(s.changes?.lines_added);
+    down.style.height = height(s.changes?.lines_removed);
+    down.hidden = !s.changes?.lines_removed;
+    cell.className = gone.has(s.number) ? "undone" : "";
+    const label = `Step ${s.number}: ${title(s)}. ${note(s, gone)}`;
+    if (cell.getAttribute("aria-label") !== label) cell.setAttribute("aria-label", label);
+    cell.tabIndex = s.number === sel ? 0 : -1;
+    mark(cell, s.number === sel);
+  }
+  if (added) {
+    tape.querySelectorAll("div").forEach((d) => d.remove());
+    for (let i = steps.size; i < 12; i++) tape.append(el("div"));
+  }
+  const cell = cells.get(sel);
+  if (cell && tape.dataset.shown !== `${run.id}:${sel}`) {
+    tape.dataset.shown = `${run.id}:${sel}`;
+    const box = scroll.getBoundingClientRect(), at = cell.getBoundingClientRect();
+    if (at.left < box.left || at.right > box.right) scroll.scrollLeft += at.left - box.left - (box.width - at.width) / 2;
+  }
+}
+
+function drawDeleted(gone) {
+  // The newest step that removed at least two files and half of the workspace.
+  const s = running() || asking !== null || restoring ? null : [...steps.values()].sort((a, b) => b.number - a.number)
+    .find((x) => x.kind === "exec" && !gone.has(x.number) && x.changes && x.changes.deleted >= 2
+      && x.changes.deleted * 2 >= x.file_count + x.changes.deleted - x.changes.added);
+  const key = s && `dismissed:${run.id}:${s.number}`;
+  let from = s ? s.number - 1 : -1;
+  while (from >= 0 && !steps.get(from)?.snapshot_complete) from--;
+  const on = Boolean(s && from >= 0 && !sessionStorage.getItem(key));
+  if (on) {
+    build($("deleted"), key, () => [
+      el("div", {}, el("h2", { text: `Step ${s.number} deleted ${plural(s.changes.deleted, "file")}` }),
+        el("p", { text: `They are still saved from step ${from}.` })),
+      el("div", { class: "row" },
+        button(`Go back to step ${from}`, () => { choose(from); ask(); }, "btn go"),
+        button("Dismiss", () => { sessionStorage.setItem(key, "1"); render(); $("title").focus({ preventScroll: true }); }))]);
+  }
+  show($("deleted"), on);
+}
+
+const FILTERS = {
+  All: () => true,
+  Files: (s) => total(s.changes) > 0,
+  Websites: (s) => s.websites.length > 0,
+  Failed: failed,
+};
+
+function drawList(gone) {
+  build($("filters"), "once", () => Object.keys(FILTERS).map((name) => {
+    const b = button(name, () => { filter = name; render(); }, "");
+    b.dataset.name = name;
+    return b;
+  }));
+  for (const b of $("filters").children) b.setAttribute("aria-pressed", String(b.dataset.name === filter));
+
+  const list = $("list");
+  const wanted = [...steps.values()].filter(FILTERS[filter]).sort((a, b) => b.number - a.number);
+  const nodes = wanted.map((s) => {
+    let row = rows.get(s.number);
+    if (!row) {
+      row = el("button", { type: "button", onclick: () => choose(s.number) },
+        el("span", { class: "n", text: s.number }),
+        el("span", { class: "what" }, el("span", { class: "title" }), el("span", { class: "note" })),
+        el("span", { class: "time", text: clock(s.started_at) }));
+      rows.set(s.number, row);
+    }
+    text(row.querySelector(".title"), title(s));
+    text(row.querySelector(".note"), note(s, gone));
+    row.className = gone.has(s.number) ? "undone" : "";
+    mark(row, s.number === sel);
+    return row;
+  });
+  // Only insert and remove. Moving a row would take the focus away from it.
+  const stay = new Set(nodes);
+  for (const child of [...list.children]) if (!stay.has(child)) child.remove();
+  let at = list.firstChild;
+  for (const node of nodes) {
+    if (node === at) at = at.nextSibling;
+    else list.insertBefore(node, at);
+  }
+  show($("none"), !wanted.length);
+
+  const fresh = sel === newest() ? 0 : [...steps.keys()].filter((n) => n > seen).length;
+  text($("new"), plural(fresh, "new step"));
+  show($("new"), fresh > 0);
+
+  const row = rows.get(sel);
+  if (row?.isConnected && list.dataset.shown !== `${run.id}:${sel}`) {
+    list.dataset.shown = `${run.id}:${sel}`;
+    const box = list.getBoundingClientRect(), r = row.getBoundingClientRect();
+    if (r.top < box.top) list.scrollTop += r.top - box.top;
+    else if (r.bottom > box.bottom) list.scrollTop += r.bottom - box.bottom;
+  }
+}
+
+function drawDetails() {
+  const s = steps.get(sel), detail = details.get(sel);
+  text($("title"), title(s));
+  text($("when"), `Step ${s.number} at ${clock(s.started_at)}. ${result(s)}`);
+  text($("message"), message);
+
+  const can = canUndo();
+  const slot = asking !== null ? "" : can ? "button" : running() && sel !== running().number && s.snapshot_complete ? "wait" : "";
+  build($("undo"), slot, () => [
+    slot === "button" && button("Undo to here", ask, "btn dark"),
+    slot === "wait" && el("p", { text: "Undo is available when no step is running." })]);
+
+  drawConfirm();
+
+  const error = detailError?.step === sel ? detailError.reason : null;
+  build($("body"), [run.id, sel, s.status, Boolean(detail), error].join("|"), () => {
+    if (error) return [el("h3", { text: "Couldn't load this step" }), el("p", { text: plain(error) })];
+    return [...commandBox(s, detail), ...saveProblems(s, detail), ...changesList(s, detail)];
+  });
+}
+
+function drawConfirm() {
+  const slot = $("confirm"), diff = diffs.get(diffKey());
+  const had = slot.contains(document.activeElement);
+  const changed = build(slot, asking === null ? "" : [run.id, asking, restoring, JSON.stringify(diff?.changes), diff?.complete].join("|"), () => {
+    if (asking === null) return [];
+    const c = diff?.changes;
+    const parts = c ? [
+      c.added && `${plural(c.added, "file")} will come back`,
+      c.deleted && `${plural(c.deleted, "file")} will be removed`,
+      c.edited && `${plural(c.edited, "file")} will return to an earlier version`].filter(Boolean) : [];
+    const what = restoring ? "Restoring files…"
+      : !diff ? "Checking what will change…"
+      : (parts.length ? parts.join(", ") + ". " : "")
+        + (diff.complete ? "" : `Some files after step ${newest()} couldn't be saved, so other files may change too. `)
+        + "Later steps stay in the history, so you can undo this too.";
+    const yes = button("Restore files", restore, "btn dark"), no = button("Cancel", cancel);
+    yes.disabled = restoring || !diff;
+    no.disabled = restoring;
+    return [el("div", { class: "panel", role: "group", "aria-label": "Confirm undo" },
+      el("h3", { tabindex: "-1", text: `Put the files back to how they were after step ${asking}?` }),
+      el("p", { role: "status", text: what }), el("div", { class: "row" }, yes, no))];
+  });
+  if (changed && had && asking !== null) slot.querySelector("h3").focus({ preventScroll: true });
+}
+
+function commandBox(s, detail) {
+  const line = s.kind === "exec" ? command(s) : s.kind === "undo" ? `agentbox undo ${run.id} --to ${s.target_step}` : null;
+  if (s.kind === "reset" || s.kind === "resume") {
+    const what = s.kind === "reset" ? "The sandbox was reset." : "Started a new sandbox.";
+    return [el("h3", { text: "What happened" }), el("p", { text: `${what} Files restored from step ${s.target_step}.` })];
+  }
+  const out = [];
+  if (s.status === "running") out.push(el("pre", { class: "out", text: "Running. The output appears when the command ends." }));
+  else if (!detail) out.push(el("pre", { class: "out", text: "Loading…" }));
+  else {
+    if (s.kind === "undo") out.push(el("pre", { class: "out", text: "Files restored in a fresh sandbox" }));
+    if (detail.stdout) out.push(el("pre", { class: "out", text: output(detail.stdout) }));
+    if (detail.stderr) out.push(el("h4", { text: "Errors" }), el("pre", { class: "out", text: output(detail.stderr) }));
+    if (s.kind === "exec" && !out.length) out.push(el("pre", { class: "out", text: "(no output)" }));
+  }
+  const about = s.note && el("p", { text: plain(s.note) + (/[.!?]$/.test(s.note) ? "" : ".") });
+  if (line === null && !(detail && detail.stderr)) return [about && el("h3", { text: "What happened" }), about];
+  return [
+    el("h3", { text: line === null ? "Output" : "Command and output" }),
+    el("div", { class: "box" }, line === null ? null : el("pre", {}, el("span", { class: "prompt", text: "$ " }), plain(line)), ...out),
+    detail?.truncated && el("p", { class: "muted", text: "The output was cut short, because there was too much of it." }),
+    about];
+}
+
+function saveProblems(s, detail) {
+  if (!detail || !detail.skipped.length) return [];
+  const list = el("ul", {}, ...detail.skipped.map((x) => el("li", { text: `${plain(x.path || "Workspace")}: ${plain(x.reason)}` })));
+  if (s.snapshot_complete) return [el("h3", { text: s.kind === "start" ? "Not copied" : "Not saved" }), list];
+  return [el("div", { class: "panel" }, el("h3", { text: "Some files couldn't be saved" }),
+    el("p", { text: "So you can't undo to this step." }), list)];
+}
+
+function changesList(s, detail) {
+  const heading = el("h3", { text: "Files changed" });
+  const say = (words) => [heading, el("p", { class: "muted", text: words })];
+  if (s.status === "running") return say("Nothing yet. The command is still running.");
+  if (!detail) return say("Loading…");
+  if (s.kind === "start") return [];
+  if (!s.changes) return say("The files after this step were not saved.");
+  if (!detail.diffs.length) return say("This step changed no files.");
+  return [heading, more(detail.diffs, diffBox, "changed file")];
+}
+
+// A list that starts short, so that a step with thousands of files stays quick.
+function more(items, make, word, cls = "") {
+  const box = el("div", { class: cls }, ...items.slice(0, MAX_FILES).map(make));
+  if (items.length <= MAX_FILES) return box;
+  const rest = button(`Show ${plural(items.length - MAX_FILES, "more " + word)}`, () => {
+    rest.replaceWith();
+    const nodes = items.slice(MAX_FILES).map(make);
+    box.append(...nodes);
+    (nodes[0].querySelector("button") || $("title")).focus();
+  });
+  return el("div", {}, box, rest);
+}
+
+const KINDS = { added: "Added", edited: "Edited", deleted: "Deleted" };
+
+function diffBox(d) {
+  const facts = [KINDS[d.change],
+    d.lines_added && `${plural(d.lines_added, "line")} added`,
+    d.lines_removed && `${plural(d.lines_removed, "line")} removed`,
+    d.mode && `mode ${d.mode.join(" → ")}`,
+    d.binary && `binary, ${size(d.size)}`,
+    d.too_large && `too large to compare, ${size(d.size)}`].filter(Boolean).join(", ");
+  const box = el("div", { class: "diff" }, el("div", { class: "name" }, el("div", { text: plain(d.path) }), el("span", { text: facts })));
+  if (!d.lines.length) return box;
+  // Windows line endings are only worth showing where some lines differ.
+  const windows = d.lines.every(([, t]) => t.endsWith("\r"));
+  const draw = (lines) => el("div", { class: "lines" }, el("div", {}, ...lines.map((line) => {
+    if (line === null) return el("pre", { class: "gap", text: "  ⋯" });
+    const [sign, t] = line;
+    return el("pre", { class: sign === "+" ? "add" : sign === "-" ? "del" : "",
+      text: `${sign === "-" ? "−" : sign} ${plain(windows ? t.slice(0, -1) : t)}` });
+  })));
+  if (d.lines.length <= MAX_LINES) { box.append(draw(d.lines)); return box; }
+  // In a long file, show what changed and the lines around it.
+  const near = new Set();
+  d.lines.forEach(([sign], i) => { if (sign !== " ") for (let j = i - 3; j <= i + 3; j++) near.add(j); });
+  const some = [];
+  d.lines.forEach((line, i) => {
+    if (some.length >= MAX_LINES) return;
+    if (near.has(i)) some.push(line);
+    else if (some.at(-1) !== null) some.push(null);
+  });
+  const part = draw(some);
+  const all = button(`Show all ${d.lines.length} lines`, () => { part.replaceWith(draw(d.lines)); all.remove(); });
+  box.append(part, all);
+  return box;
+}
+
+function drawSide() {
+  const s = steps.get(sel), detail = details.get(sel);
+  build($("side"), [run.id, sel, s.status, Boolean(detail)].join("|"), () => {
+    const heading = el("h3", { text: `Workspace after step ${sel}` });
+    const say = (words) => [heading, el("p", { class: "muted", text: words })];
+    if (s.status === "running") return say("The files are saved when the command ends.");
+    if (!detail) return say(detailError?.step === sel ? "Not available." : "Loading…");
+    if (!s.changes) return say("The files after this step were not saved.");
+    const files = detail.files.filter((f) => f.type !== "dir");
+    if (!files.length) return say("The workspace has no files.");
+    const id = run.id, n = sel;
+    return [heading, more(files, (f) => fileRow(id, n, f), "file", "files")];
+  });
+}
+
+function fileRow(id, n, f) {
+  let view = null;
+  const toggle = el("button", { type: "button", "aria-expanded": "false", onclick: async () => {
+    toggle.setAttribute("aria-expanded", String(!view));
+    if (view) { view.remove(); view = null; return; }
+    const mine = view = el("div", { class: "view", text: "Loading…" });
+    row.append(mine);
+    if (f.type === "link") { mine.textContent = `A link to ${plain(f.target)}`; return; }
+    const summary = (why) => `${why}. ${size(f.size)}, SHA-256 ${f.hash}`;
+    if (f.size > MAX_TEXT) { mine.textContent = summary("Too large to show"); return; }
+    try {
+      const bytes = await (await call(`/runs/${id}/steps/${n}/files?path=${encodePath(f.path)}`)).arrayBuffer();
+      let words = null;
+      try { words = new TextDecoder("utf-8", { fatal: true }).decode(bytes); } catch { /* binary */ }
+      if (words === null || words.includes("\0")) mine.textContent = summary("Not a text file");
+      else mine.replaceChildren(words ? el("pre", { text: plain(words.replace(/\r\n/g, "\n")) }) : "This file is empty.");
+    } catch (error) { mine.textContent = "Couldn't load this file: " + plain(error.message); }
+  } }, el("span", { text: plain(f.path) }), el("span", { text: f.type === "link" ? "link" : size(f.size) }));
+  const row = el("div", {}, toggle);
+  return row;
+}
+
+// -- start -----------------------------------------------------------------
+
+function takeToken() {
+  const given = new URLSearchParams(location.hash.slice(1)).get("token");
+  if (given) {
+    sessionStorage.setItem("token", given);
+    history.replaceState(null, "", location.pathname);  // out of the address and the history
+  }
+  token = given || sessionStorage.getItem("token");
+}
+
+$("runs").addEventListener("change", (event) => {
+  openRun(runs.find((r) => r.id === event.target.value));
+  render();  // clear the last run's details at once
+  poll();
+});
+$("new").addEventListener("click", () => { filter = "All"; choose(newest(), true); });
+$("skip").addEventListener("click", (event) => { event.preventDefault(); $("title").focus(); });
+$("tape").addEventListener("keydown", (event) => {
+  const all = [...steps.keys()].sort((a, b) => a - b), at = all.indexOf(sel);
+  const next = { ArrowLeft: all[at - 1], ArrowRight: all[at + 1], Home: all[0], End: all.at(-1) }[event.key];
+  if (next === undefined || restoring) return;
+  event.preventDefault();
+  sel = next; seen = newest(); asking = null; message = ""; detailError = null;
+  render();
+  cells.get(next).focus();
+});
+document.addEventListener("keydown", (event) => { if (event.key === "Escape" && asking !== null && !restoring) cancel(); });
+// A new width can push the chosen step out of the strip.
+new ResizeObserver(() => { delete $("tape").dataset.shown; if (steps.size) render(); }).observe($("scroll"));
+document.addEventListener("visibilitychange", () => { if (!document.hidden) poll(); });
+// Opening a new link in this tab changes only the part after the #.
+addEventListener("hashchange", () => { if (location.hash.includes("token=")) { takeToken(); runs = null; poll(); } });
+
+openRun(null);
+takeToken();
+render();
+poll();
+</script>
+</body>
+</html>

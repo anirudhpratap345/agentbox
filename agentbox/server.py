@@ -1,16 +1,19 @@
 """A small JSON API over Manager and Recorder.
 
-Every route but /healthz needs a token. The owner's token opens everything. A
+Every route but /healthz and the page itself needs a token. The owner's token opens everything. A
 run's agent token opens only that run's exec and files routes.
 """
 from __future__ import annotations
 
 import hmac
+import ipaddress
 import json
 import re
+import secrets
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from .manager import Conflict, Invalid, Manager, NotFound, SandboxError
@@ -19,6 +22,12 @@ _ROUTE = re.compile(r"/sandboxes(?:/([^/]+)(?:/(exec|files|pause|resume))?)?")
 _RUN_ROUTE = re.compile(r"/runs(?:/([^/]+)(?:/(exec|files|steps|undo|diff)(?:/([0-9]{1,9})(?:/(files))?)?)?)?")
 _START = {"name", "image", "memory_mb", "cpus", "pids", "ttl"}
 _STEP = {"command", "timeout", "title"}
+_PAGE = Path(__file__).with_name("timeline.html")
+# The page shows text from the sandbox, so even a bug in it must not be able to
+# run a script or load anything.
+_PAGE_POLICY = (
+    "default-src 'none'; style-src 'nonce-{0}'; script-src 'nonce-{0}'; connect-src 'self'; "
+    "img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 _CREATE = {"image", "memory_mb", "cpus", "pids", "ttl", "network"}
 _EXEC = {"command", "stdin", "env", "timeout"}
 
@@ -33,10 +42,19 @@ class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     timeout = 60  # drop clients that stall while sending
 
-    def _send(self, status, body=None, content_type="application/json"):
+    def log_request(self, code="-", size="-"):
+        # The page asks for news every second, which would bury everything else.
+        if self.command != "GET" or not str(getattr(code, "value", code)).startswith("2"):
+            super().log_request(code, size)
+
+    def _send(self, status, body=None, content_type="application/json", headers=()):
         if content_type == "application/json":
             body = b"" if body is None else json.dumps(body).encode()
         self.send_response(status)
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        for name, value in headers:
+            self.send_header(name, value)
         if status != 204:
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(body)))
@@ -89,10 +107,43 @@ class Handler(BaseHTTPRequestHandler):
 
     do_GET = do_POST = do_PUT = do_DELETE = _handle
 
+    def _page(self):
+        nonce = secrets.token_urlsafe(16)
+        page = _PAGE.read_text("utf-8").replace("__NONCE__", nonce)
+        self._send(200, page.encode(), "text/html; charset=utf-8", [
+            ("Content-Security-Policy", _PAGE_POLICY.format(nonce)),
+            ("Referrer-Policy", "no-referrer")])
+
+    def _known_host(self):
+        """Whether the request names this server. A hostile website can point its
+        own name at 127.0.0.1 (DNS rebinding), but the browser still sends that name."""
+        try:
+            host = urlsplit("//" + self.headers.get("Host", ""))
+            name, port = host.hostname or "", host.port or 80
+        except ValueError:
+            return False
+        if port != self.server.server_port:
+            return False
+        address = ipaddress.ip_address(self.server.server_address[0])
+        if name in (self.server.host.lower(), str(address)):
+            return True
+        if name == "localhost":
+            return address.is_loopback or address.is_unspecified
+        if address.is_unspecified:  # any of this computer's addresses, but no names
+            try:
+                return bool(ipaddress.ip_address(name))
+            except ValueError:
+                return False
+        return False
+
     def _route(self):
         url, manager = urlsplit(self.path), self.server.manager
         if url.path == "/healthz":
             return self._send(200, {"ok": True})
+        if not self._known_host():
+            raise _HTTPError(403, "wrong Host header")
+        if url.path == "/" and self.command == "GET" and self.server.recorder:
+            return self._page()
         given = self.headers.get("Authorization", "")
         owner = hmac.compare_digest(given.encode(), f"Bearer {self.server.token}".encode())
         run = _RUN_ROUTE.fullmatch(url.path) if self.server.recorder else None
@@ -198,6 +249,7 @@ class Server(ThreadingHTTPServer):
         if not token:
             raise ValueError("a token is required")
         super().__init__(address, Handler)
+        self.host = address[0]
         self.manager, self.token, self.recorder = manager, token, recorder
         self._stop = threading.Event()
         threading.Thread(target=self._reap, daemon=True).start()

@@ -8,6 +8,7 @@ import shlex
 import sys
 import time
 from datetime import datetime
+from urllib.parse import quote
 
 from .manager import Manager, Policy, SandboxError
 from .recorder import Recorder, undone
@@ -121,6 +122,10 @@ def _serve(args):
     manager = Manager(policy, args.runtime)
     server = Server((args.host, args.port), manager, token, Recorder(manager))
     print(f"listening on http://{args.host}:{server.server_port}", flush=True)
+    # After the #, a browser keeps the token to itself instead of sending it.
+    host = "127.0.0.1" if args.host in ("", "0.0.0.0") else args.host
+    print(f"timeline: http://{host}:{server.server_port}/#token={quote(token, safe='')}",
+          flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

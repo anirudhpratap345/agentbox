@@ -818,7 +818,7 @@ class Recorder:
         """What undoing to step `to` would change, with step `start` as the latest."""
         self._settle(run_id)
         with self.store.db() as db:
-            self._step_row(db, run_id, start)
+            latest = self._step_row(db, run_id, start)
             # A step without a complete snapshot can't be compared with, so undo
             # uses the one before it. The preview has to do the same.
             base = self._last_complete(db, run_id, before=start + 1)
@@ -826,7 +826,10 @@ class Recorder:
             old = self.store.manifest(db, base["snapshot_id"])
             new = self.store.manifest(db, target["snapshot_id"])
         changes, diffs = self.diff(old, new)
-        return {"changes": changes, "diffs": diffs}
+        # False when some files after `start` could not be read, so that there may
+        # be differences that nobody can list.
+        known = latest["snapshot_id"] is None or bool(latest["complete"])
+        return {"changes": changes, "diffs": diffs, "complete": known}
 
     def export(self, run_id, to, step=None) -> dict:
         """Save the files after a step, by default the latest, as a zip file."""
@@ -1043,7 +1046,8 @@ class Recorder:
                if row[f"{k}_hash"] else "" for k in ("stdout", "stderr")},
             "truncated": bool(row["truncated"]),
             "skipped": json.loads(row["skipped"] or "[]"),
-            "files": [{"path": e.path, "type": e.type, "size": e.size}
+            "files": [{"path": e.path, "type": e.type, "size": e.size, "hash": e.hash,
+                       "target": e.target}
                       for e in entries.values() if e.path != "."],
             "diffs": diffs,
         }

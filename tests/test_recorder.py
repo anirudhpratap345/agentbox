@@ -160,7 +160,10 @@ def test_unreadable_file_makes_the_snapshot_incomplete(rec, run):
     # A file that couldn't be read wasn't deleted, and the next step is still
     # compared with step 1, the last complete one.
     assert changed(rec, run, 2) == {"new": "added"}
+    # Undoing from here may change more than the preview can list, so it says so.
+    assert rec.compare(run, 2, 1)["complete"] is False
     rec.exec(run, "chmod 644 locked")
+    assert rec.compare(run, 3, 1)["complete"] is True
     assert changed(rec, run, 3) == {"new": "added"}
 
 

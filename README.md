@@ -36,6 +36,20 @@ print(m.exec(box.id, ["python", "main.py"], timeout=10).stdout)
 m.delete(box.id)
 ```
 
+## Timeline page
+
+```sh
+agentbox serve                   # prints a link; open it in a browser
+python examples/demo_agent.py    # in another terminal: a scripted agent to watch
+```
+
+The page shows each step with its output and file differences, updates by itself,
+and can undo to an earlier step. The demo agent deletes its own code, so that you
+can get it back. It needs no AI model or API key.
+
+The link holds the owner token, so don't share it. The page keeps it in that
+browser tab only.
+
 ## Record a run
 
 A recorded run keeps every command, its output and its file changes. It outlives
@@ -106,7 +120,9 @@ use Docker directly, and agentbox can't contain it.
 
 Callers can only use `python:3.12-slim` without network access unless you start
 the server with `--allow-image` or `--allow-network`. The API is plain HTTP, so
-put TLS in front of it before exposing it beyond your machine.
+put TLS in front of it before exposing it beyond your machine. Requests with an
+unexpected `Host` header are refused, so a proxy has to send the server's own
+address, such as `127.0.0.1:8700`.
 
 ## What a sandbox restricts
 
