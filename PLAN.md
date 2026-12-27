@@ -244,6 +244,7 @@ can't contain it. Say this in the README.
 ## 9. Timeline page
 
 `GET /` serves one local page. `docs/mockup/Main.dc.html` is the approved design.
+It is now only in the git history, at the Stage 4 commit.
 It needs its own viewer, so opening it directly in a browser won't work. Read it
 for the layout, colours, wording and behaviour, then write plain HTML, CSS and
 JavaScript with no external files or fonts.
@@ -399,10 +400,10 @@ explicit setting that the CLI and API can't reach.
 
 ### Stage 5: publish
 
-- [ ] Merge `docs/README-flight-recorder.md` into `README.md`, and make its status true.
-- [ ] Add GitHub Actions that run the tests on Linux.
-- [ ] Measure undo time and snapshot time, and state the computer used.
-- [ ] Add a licence, a screenshot and a two-minute video.
+- [x] Merge `docs/README-flight-recorder.md` into `README.md`, and make its status true.
+- [x] Add GitHub Actions that run the tests on Linux.
+- [x] Measure undo time and snapshot time, and state the computer used.
+- [x] Add a licence, a screenshot and a two-minute video.
 - [ ] Optional: connect a real AI model to the agent API.
 
 ## 12. Limits to state in the README

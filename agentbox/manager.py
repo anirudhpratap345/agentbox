@@ -374,10 +374,9 @@ class Manager:
         It exits when its stdin closes, so it can't outlive this process.
         """
         self._docker("rm", "--force", self._gate(sandbox_id), check=False)
-        args = ["docker", "run", "--interactive", "--rm", "--init",
+        args = ["create", "--interactive", "--rm", "--init",
                 "--name", self._gate(sandbox_id), "--user", KEEPER, *HARDENING,
                 "--network", f"name={self._network(sandbox_id)},alias=gate",
-                "--network", "name=bridge",
                 "--memory", "256m", "--memory-swap", "256m", "--cpus", "1",
                 "--pids-limit", "128"]
         if self.runtime:
@@ -385,7 +384,14 @@ class Manager:
         # The program goes in through stdin. Mounting it would depend on which
         # of the host's folders Docker is allowed to share.
         load = "import json, sys; exec(compile(json.loads(sys.stdin.readline()), 'gateway.py', 'exec'))"
-        proc = subprocess.Popen([*args, GATE_IMAGE, "python", "-I", "-u", "-c", load],
+        try:
+            self._docker(*args, GATE_IMAGE, "python", "-I", "-u", "-c", load)
+            # Its way out. Docker on Linux refuses both networks in one command.
+            self._docker("network", "connect", "bridge", self._gate(sandbox_id))
+        except SandboxError as e:
+            raise SandboxError(f"the network gate did not start: {e}") from None
+        proc = subprocess.Popen(["docker", "start", "--attach", "--interactive",
+                                 self._gate(sandbox_id)],
                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                 stderr=subprocess.PIPE)
         source = Path(__file__).with_name("gateway.py").read_text("utf-8")

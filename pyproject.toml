@@ -1,12 +1,14 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "agentbox"
 version = "0.1.0"
-description = "Disposable, locked-down Docker sandboxes for running agent-written code"
+description = "Record what an AI agent does in a Docker sandbox, undo its mistakes, and approve its websites"
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.10"
 dependencies = []
 

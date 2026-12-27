@@ -378,7 +378,9 @@ def test_only_the_owner_can_answer(rec):
         thread = threading.Thread(target=lambda: results.append(
             post(f"{url}/exec", {"command": fetch("http://site.example/")}, agent)))
         thread.start()
+        deadline = time.time() + 60
         while not (waiting := json.loads(get(server, "/approvals", token="owner")[1])):
+            assert time.time() < deadline and not results, results
             time.sleep(0.05)
         (question,) = waiting
         assert (question["run_id"], question["step"], question["host"], question["port"]) == (

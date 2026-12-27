@@ -16,6 +16,8 @@ Keep the look and behaviour of the approved mockup.
 | `docs/ui/4-restored.png` | After the undo, with file differences |
 | `docs/mockup/Main.dc.html` | Exact styles, wording and logic |
 
+The page is built, so these files are now only in the git history, at the Stage 4 commit.
+
 The mockup file needs its own viewer and won't work if opened directly. Read it
 as source. Reuse its diff, bar height and "undone" logic, but not its `x-dc` tags,
 `{{ }}` placeholders or sample data.

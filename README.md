@@ -1,55 +1,79 @@
 # agentbox
 
-Disposable Docker sandboxes for running code an AI agent wrote. One machine, no
-Kubernetes, and no Python dependencies. Inspired by
-[kubernetes-sigs/agent-sandbox](https://github.com/kubernetes-sigs/agent-sandbox).
+See what an AI agent did, undo its mistakes, and decide which websites it can reach.
 
-## Start
+![The timeline of a run. The agent is on hold until its owner allows or blocks a website.](docs/timeline.png)
 
-You need Docker and Python 3.10 or newer.
+agentbox runs an agent's commands in a locked-down Docker sandbox on your own
+computer, and records them:
+
+- **See every step.** Each command appears on a timeline with its output, the lines
+  it added or removed, and the websites it used.
+- **Undo to any step.** The files go back to how they were then. An undo is a new
+  step, so nothing is erased and you can undo an undo.
+- **Decide about websites.** The first time the agent wants one, its request is held
+  until you allow or block it.
+
+It runs on one machine and needs only Docker and Python's standard library.
+
+## Try it
+
+You need Python 3.10 or newer and Docker (28 or newer to ask about websites). From
+this folder:
 
 ```sh
 pip install -e .
 agentbox doctor
-agentbox run -- python -c 'print("hello from a sandbox")'
-```
-
-Keep a sandbox around between commands:
-
-```sh
-id=$(agentbox create --ttl 600)
-agentbox put $id script.py script.py
-agentbox exec $id -- python script.py
-agentbox pause $id; agentbox resume $id
-agentbox rm $id
-```
-
-From Python:
-
-```python
-from agentbox import Manager
-
-m = Manager()
-box = m.create(memory_mb=256, ttl=600)
-m.write_file(box.id, "main.py", b"print(6 * 7)")
-print(m.exec(box.id, ["python", "main.py"], timeout=10).stdout)
-m.delete(box.id)
-```
-
-## Timeline page
-
-```sh
 agentbox serve                   # prints a link; open it in a browser
 python examples/demo_agent.py    # in another terminal: a scripted agent to watch
 ```
 
-The page shows each step with its output and file differences, updates by itself,
-and can undo to an earlier step. The demo agent deletes its own code, so that you
-can get it back. On the way it asks to download today's exchange rates, and waits
-until you allow or block that. It needs no AI model or API key.
+The demo needs no AI model or API key. This is its story, and the
+[two-minute video](docs/demo.mp4) shows it:
+
+1. An agent is adding currency conversion to a sales report.
+2. It wants to download exchange rates, and waits until you allow the website. If you
+   block it, the agent uses a fixed rate.
+3. While cleaning up, it deletes the project's code, and its next command fails.
+4. You go back to the step before. All three deleted files return.
 
 The link holds the owner token, so don't share it. The page keeps it in that
 browser tab only.
+
+## How it works
+
+```mermaid
+flowchart LR
+    A[AI agent] --> R[Recorder]
+    R --> S[Docker sandbox]
+    R --> H[(Run history)]
+    R <--> T[Timeline page]
+    S --> G[Network gate]
+    G -->|asks| T
+    G -->|if allowed| I[Internet]
+```
+
+- **Recorder:** runs one command at a time, then copies the workspace files out.
+- **Run history:** keeps events in SQLite and stores each file version once. It
+  lives outside the sandbox, so the agent can't edit it.
+- **Undo:** loads the saved files into a fresh sandbox and checks them before it
+  removes the old one. That also stops leftover processes.
+- **Network gate:** the sandbox's only way out, on an isolated Docker network.
+
+### Speed
+
+Seconds, as the median of five tries. *Recorded* includes saving and comparing the
+files.
+
+| Files in the workspace | Command alone | Recorded | Undo |
+| --- | --- | --- | --- |
+| 10 | 0.22 | 0.67 | 1.20 |
+| 200 (2 MB) | 0.20 | 0.69 | 1.36 |
+| 2,000 (20 MB) | 0.21 | 1.03 | 3.02 |
+
+Measured with `python examples/measure.py` on a laptop with an AMD Ryzen 5 5600H and
+8 GB of memory, on Windows 11 with Docker Desktop (engine 29.10.2). These runs had no
+network. With `--network ask`, each command also starts a gate, which takes longer.
 
 ## Record a run
 
@@ -111,6 +135,34 @@ page asks you. `agentbox serve` has to be running for you to answer there.
   ports, SSH and UDP don't. One command can ask for up to 20 websites.
 - **The gate sees a website's name, not the encrypted data. A website that you
   allow can be used to leak whatever is in the sandbox.**
+
+## Use a sandbox without recording
+
+```sh
+agentbox run -- python -c "print('hello from a sandbox')"
+```
+
+Keep a sandbox around between commands:
+
+```sh
+id=$(agentbox create --ttl 600)
+agentbox put $id script.py script.py
+agentbox exec $id -- python script.py
+agentbox pause $id; agentbox resume $id
+agentbox rm $id
+```
+
+From Python:
+
+```python
+from agentbox import Manager
+
+m = Manager()
+box = m.create(memory_mb=256, ttl=600)
+m.write_file(box.id, "main.py", b"print(6 * 7)")
+print(m.exec(box.id, ["python", "main.py"], timeout=10).stdout)
+m.delete(box.id)
+```
 
 ## HTTP API
 
@@ -174,6 +226,11 @@ address, such as `127.0.0.1:8700`.
   include your LAN, services on the host and cloud metadata endpoints.
 - **Whoever controls agentbox.** It needs Docker access, which amounts to root on
   the host. Never put agentbox or the Docker socket inside a sandbox.
+- **Leaks through a website you allowed.** The gate sees the website's name, not
+  the encrypted data.
+- **What has already left.** Undo restores files in `/workspace`. It can't take back a
+  web request or a sent message.
+- **Secrets in the history.** It keeps what the agent printed or saved, unencrypted.
 
 ## Good to know
 
@@ -187,9 +244,25 @@ address, such as `127.0.0.1:8700`.
 ## Tests
 
 ```sh
-pip install -e '.[dev]'
+pip install -e ".[dev]"
 pytest
 ```
 
-They start real containers, so Docker must be running. They have passed on Linux
+They start real containers, so Docker must be running. Local containers stand in for
+websites, so the tests themselves don't need the internet. They have passed on Linux
 and on Windows 11 with Docker Desktop.
+
+## Similar projects
+
+The idea is not new. [restory](https://pypi.org/project/restory/) offers a local
+timeline and undo for an agent's session.
+[NVIDIA OpenShell](https://docs.nvidia.com/openshell/how-it-works/policies/advisor.md)
+asks for approval after blocking a request.
+[Tilde](https://dev.to/andrew-ooo/tilderun-review-versioned-filesystem-for-ai-agents-1hf3)
+is a hosted service with a run timeline and approvals, according to a review.
+agentbox combines these ideas in a small tool that runs on your computer. The sandbox
+is inspired by [kubernetes-sigs/agent-sandbox](https://github.com/kubernetes-sigs/agent-sandbox).
+
+## Licence
+
+[MIT](LICENSE)
