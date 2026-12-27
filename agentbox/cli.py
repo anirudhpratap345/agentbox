@@ -13,6 +13,7 @@ from urllib.parse import quote
 from .manager import Manager, Policy, SandboxError
 from .recorder import Recorder, undone
 from .server import Server
+from .verifier import Verifier
 
 DEFAULT_IMAGE = "python:3.12-slim"
 
@@ -56,6 +57,10 @@ def _parser():
     p = sub.add_parser("export", help="save a run's files as a zip")
     p.add_argument("run"), p.add_argument("--step", type=int, help="default: the latest")
     p.add_argument("--to", required=True, metavar="FILE.zip")
+    p = sub.add_parser("verify", help="have a second AI agent check a run's work",
+                       description="Exit code: 0 pass, 1 fail, 3 unsure, 125 did not finish.")
+    p.add_argument("run"), p.add_argument("--step", type=int, help="default: the latest")
+    p.add_argument("--task", help="what the agent was asked to do (default: the run's name)")
     p = sub.add_parser("forget", help="delete a run and its history for good")
     p.add_argument("run"), p.add_argument("--yes", action="store_true", help="don't ask first")
 
@@ -227,6 +232,18 @@ def _show(recorder, run_id, number, context=3):
                 last = i
 
 
+def _verify(recorder, args):
+    verifier = Verifier(recorder)
+    verifier.on_command = lambda command: print(f"$ {_line(command)[:200]}", file=sys.stderr, flush=True)
+    done = verifier.verify(args.run, args.step, args.task)
+    print(f"{done['status']}: {_clean(done['summary'])}")
+    for problem in done["problems"]:
+        print(f"- {_clean(problem)}")
+    print(f"agentbox: step {done['step']}, checked by {_line(done['model'])} with {len(done['commands'])}"
+          f" commands and {done['tokens']} tokens. An AI can be wrong.", file=sys.stderr)
+    return {"pass": 0, "fail": 1, "unsure": 3}.get(done["status"], 125)
+
+
 def _doctor(manager):
     runtimes = manager.runtimes()
     chosen = manager.runtime or "Docker's default"
@@ -246,7 +263,7 @@ def _run(args):
     if args.cmd in ("run", "create"):
         limits = dict(memory_mb=args.memory, cpus=args.cpus, pids=args.pids,
                       network=args.network)
-    if args.cmd in ("start", "step", "runs", "log", "show", "undo", "export", "forget"):
+    if args.cmd in ("start", "step", "runs", "log", "show", "undo", "export", "forget", "verify"):
         recorder = Recorder(manager)
     match args.cmd:
         case "start":
@@ -287,6 +304,8 @@ def _run(args):
                 print(f"left out {_line(item['path'] or 'some files')}: {_line(item['reason'])}",
                       file=sys.stderr)
             print(f"saved {done['files']} files from step {done['step']} to {args.to}")
+        case "verify":
+            return _verify(recorder, args)
         case "forget":
             run = recorder.run(args.run)
             if not args.yes:

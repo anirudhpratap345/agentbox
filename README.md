@@ -13,6 +13,8 @@ computer, and records them:
   step, so nothing is erased and you can undo an undo.
 - **Decide about websites.** The first time the agent wants one, its request is held
   until you allow or block it.
+- **Get a second opinion.** A verifier, which is another AI agent, checks the work in a
+  sandbox of its own and says whether it does what you asked.
 
 It runs on one machine and needs only Docker and Python's standard library.
 
@@ -136,6 +138,39 @@ page asks you. `agentbox serve` has to be running for you to answer there.
 - **The gate sees a website's name, not the encrypted data. A website that you
   allow can be used to leak whatever is in the sandbox.**
 
+## Have an AI check the work
+
+The verifier is a second agent. It gets the task, the agent's commands and the changed
+files, runs its own commands on a copy, and reports **pass**, **fail** or **unsure**.
+Press **Verify** on the timeline page, or:
+
+```sh
+agentbox verify RUN --task "Add currency conversion to the sales report"
+```
+
+It needs an AI model with an OpenAI-style chat API that supports tool calls. Set these
+before you start `agentbox serve`:
+
+| Variable | Holds |
+| --- | --- |
+| `AGENTBOX_MODEL_URL` | The API's address, such as `https://api.openai.com/v1` |
+| `AGENTBOX_MODEL` | The model's name, as the provider writes it |
+| `AGENTBOX_MODEL_KEY` | Your API key. Not needed for a model on your own computer |
+
+Other addresses: Gemini `https://generativelanguage.googleapis.com/v1beta/openai`, Groq
+`https://api.groq.com/openai/v1`, OpenRouter `https://openrouter.ai/api/v1`, and Ollama
+`http://localhost:11434/v1`.
+
+- It works in a new sandbox without network access, and never changes the run.
+- It can't report a pass unless a command it ran succeeded. You can read every command.
+- **The verdict is advice.** The model can be wrong, and text that the agent left in a
+  file could trick it. A verdict never undoes a step or allows a website.
+- **It sends the task, the agent's commands and file contents to the provider**, which
+  may charge you. A review stops after 25 turns or about 10 minutes.
+- The key goes only to that address. It is never saved or put in a sandbox.
+- `agentbox verify` exits with 0 for pass, 1 for fail, 3 for unsure and 125 if the
+  review didn't finish.
+
 ## Use a sandbox without recording
 
 ```sh
@@ -194,6 +229,9 @@ Recorded runs:
 | `POST /runs/{id}/undo` with `{"to": 8}` | Owner | Undo |
 | `GET /approvals` | Owner | Website requests that wait for an answer |
 | `POST /approvals/{id}` with `{"decision": "once"}` | Owner | Answer: `once`, `run` or `block` |
+| `GET /verifier` | Owner | The verifier's model, or why it can't run |
+| `POST /runs/{id}/reviews` | Owner | Start a review. Optional `step` and `task` |
+| `GET /runs/{id}/reviews` | Owner | The newest review of each step |
 
 Starting a run also gives an **agent token** that works only on that run's `exec`
 and `files`. Give the agent this one, never the owner token. It restricts an agent
@@ -249,7 +287,7 @@ pytest
 ```
 
 They start real containers, so Docker must be running. Local containers stand in for
-websites, so the tests themselves don't need the internet. They have passed on Linux
+websites and a scripted server for the AI model, so the tests need no internet or key. They have passed on Linux
 and on Windows 11 with Docker Desktop.
 
 ## Similar projects

@@ -10,8 +10,10 @@ from .manager import (
 )
 from .recorder import Recorder
 from .store import Store
+from .verifier import Model, Verifier
 
 __all__ = [
-    "Conflict", "ExecResult", "Invalid", "Manager",
+    "Conflict", "ExecResult", "Invalid", "Manager", "Model",
     "NotFound", "Policy", "Recorder", "Sandbox", "SandboxError", "Store",
+    "Verifier",
 ]

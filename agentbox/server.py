@@ -17,9 +17,10 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from .manager import Conflict, Invalid, Manager, NotFound, SandboxError
+from .verifier import Verifier
 
 _ROUTE = re.compile(r"/sandboxes(?:/([^/]+)(?:/(exec|files|pause|resume))?)?")
-_RUN_ROUTE = re.compile(r"/runs(?:/([^/]+)(?:/(exec|files|steps|undo|diff)(?:/([0-9]{1,9})(?:/(files))?)?)?)?")
+_RUN_ROUTE = re.compile(r"/runs(?:/([^/]+)(?:/(exec|files|steps|undo|diff|reviews)(?:/([0-9]{1,9})(?:/(files))?)?)?)?")
 _APPROVAL = re.compile(r"/approvals(?:/([0-9a-f]+))?")
 _START = {"name", "network", "image", "memory_mb", "cpus", "pids", "ttl"}
 _STEP = {"command", "timeout", "title"}
@@ -154,6 +155,8 @@ class Handler(BaseHTTPRequestHandler):
             raise _HTTPError(401, "missing or wrong token")
         if run:
             return self._run_route(url, *run.groups())
+        if self.server.recorder and url.path == "/verifier" and self.command == "GET":
+            return self._send(200, self._verifier())
         if self.server.recorder and (match := _APPROVAL.fullmatch(url.path)):
             return self._approval_route(match[1])
         match = _ROUTE.fullmatch(url.path)
@@ -194,6 +197,14 @@ class Handler(BaseHTTPRequestHandler):
                     self._send(204)
             case _:
                 raise _HTTPError(405, "method not allowed")
+
+    def _verifier(self):
+        """Which model would check a run, and where the data would go."""
+        try:
+            model = self.server.verifier.model()
+            return {"model": model.name, "host": model.host, "problem": None}
+        except Invalid as e:
+            return {"model": None, "host": None, "problem": str(e)}
 
     def _approval_route(self, request_id):
         match (self.command, bool(request_id)):
@@ -247,6 +258,14 @@ class Handler(BaseHTTPRequestHandler):
                 if "to" not in data:
                     raise _HTTPError(400, "to is required")
                 self._send(200, recorder.undo(run_id, data["to"]))
+            case ("GET", True, "reviews"):
+                self._send(200, self.server.verifier.reviews(run_id))
+            case ("POST", True, "reviews"):
+                verifier = self.server.verifier
+                review = verifier.begin(run_id, **self._json({"step", "task"}))
+                # It takes minutes, so the page asks for its progress instead of waiting.
+                threading.Thread(target=verifier.work, args=(review,), daemon=True).start()
+                self._send(202, verifier.review(review))
             case ("GET", True, "step"):
                 self._send(200, recorder.step(run_id, step))
             case ("GET", True, "step files"):
@@ -258,12 +277,13 @@ class Handler(BaseHTTPRequestHandler):
 class Server(ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, address, manager: Manager, token: str, recorder=None):
+    def __init__(self, address, manager: Manager, token: str, recorder=None, verifier=None):
         if not token:
             raise ValueError("a token is required")
         super().__init__(address, Handler)
         self.host = address[0]
         self.manager, self.token, self.recorder = manager, token, recorder
+        self.verifier = verifier or (recorder and Verifier(recorder))
         self._stop = threading.Event()
         threading.Thread(target=self._reap, daemon=True).start()
 

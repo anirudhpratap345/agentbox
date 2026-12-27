@@ -406,6 +406,31 @@ explicit setting that the CLI and API can't reach.
 - [x] Add a licence, a screenshot and a two-minute video.
 - [ ] Optional: connect a real AI model to the agent API.
 
+### Stage 6: verifier agent
+
+A second AI agent checks the first one's work and gives a verdict. Added after the
+first five stages, at the owner's request.
+
+- It works in a new sandbox of its own, with no network, on a copy of the files after a
+  step. It can't change the run.
+- It has two tools: run a command, and report pass, fail or unsure. AgentBox refuses a
+  pass from a verifier that has not run anything successfully.
+- What the agent wrote is evidence, not instructions. A trick in a file could still fool
+  the model, so a verdict is only advice. It can't undo, or answer a website request.
+- Any model with an OpenAI-style chat API works, through the standard library. The key
+  comes from the environment. It never reaches a sandbox, the history or the page.
+- The owner starts each review, because it costs money and sends files to the provider.
+- Turns, time and output are capped. Every command it ran is kept as its evidence.
+
+- [ ] A review runs in its own sandbox and leaves the run as it was.
+- [ ] A pass without evidence is refused. So are malformed answers.
+- [ ] The key appears nowhere outside the request to the model.
+- [ ] An agent token can't start or read a review.
+- [ ] Provider errors, a forgotten run and a stopped AgentBox each end the review clearly.
+- [ ] The page starts a review, and shows its progress and verdict.
+
+**Checkpoint:** a real model reviews the demo run.
+
 ## 12. Limits to state in the README
 
 - Undo restores files in `/workspace`. It can't restore `/tmp` or running

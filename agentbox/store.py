@@ -18,7 +18,7 @@ from pathlib import Path
 from .manager import Conflict, SandboxError
 
 CHUNK = 1 << 20
-VERSION = 2
+VERSION = 3
 _HASH = re.compile(r"[0-9a-f]{64}")
 
 # Paths are BLOBs: a Linux file name is any bytes, not always valid UTF-8.
@@ -97,6 +97,24 @@ CREATE TABLE network_requests (
 );
 CREATE INDEX network_requests_run ON network_requests (run_id, step_number);
 """
+# Version 3. `status` is running, pass, fail, unsure or error.
+SCHEMA_3 = """
+CREATE TABLE reviews (
+    id TEXT PRIMARY KEY,
+    run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+    step_number INTEGER NOT NULL,
+    task TEXT NOT NULL,
+    model TEXT NOT NULL,
+    status TEXT NOT NULL,
+    summary TEXT NOT NULL DEFAULT '',
+    problems TEXT NOT NULL DEFAULT '[]',
+    commands TEXT NOT NULL DEFAULT '[]',
+    tokens INTEGER NOT NULL DEFAULT 0,
+    started_at REAL NOT NULL,
+    updated_at REAL NOT NULL
+);
+CREATE INDEX reviews_run ON reviews (run_id);
+"""
 
 
 class StoreError(SandboxError):
@@ -147,7 +165,7 @@ class Store:
             version = self._version(db)
             if version > VERSION:
                 raise StoreError(f"{self.path} is from a newer agentbox")
-            for schema in (SCHEMA, SCHEMA_2)[version:]:
+            for schema in (SCHEMA, SCHEMA_2, SCHEMA_3)[version:]:
                 for statement in schema.split(";"):
                     db.execute(statement)
             db.execute(f"PRAGMA user_version = {VERSION}")

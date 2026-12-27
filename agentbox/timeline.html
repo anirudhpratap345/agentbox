@@ -115,6 +115,15 @@ main > * { min-width: 0; }
 .panel p { margin: 6px 0 14px; }
 .panel ul { padding-left: 20px; overflow-wrap: anywhere; }
 .panel > :last-child { margin-bottom: 0; }
+.panel label { display: block; margin-top: 10px; font-weight: 600; }
+.panel textarea { display: block; width: 100%; min-height: 84px; margin: 6px 0 14px; padding: 10px 12px; border: 1px solid var(--control); border-radius: 8px; background: var(--paper); color: inherit; font: inherit; resize: vertical; }
+.review { margin-top: 18px; padding: 18px 20px; border: 1px solid var(--ink); border-radius: 10px; overflow-wrap: anywhere; }
+.review h3 { font-size: 18px; }
+.review p { margin-top: 6px; }
+.review ul { margin-top: 10px; padding-left: 20px; }
+.review li + li { margin-top: 6px; }
+.review summary { min-height: 44px; padding: 10px 0; font-weight: 600; cursor: pointer; }
+.review .box { max-height: 360px; }
 #message:not(:empty) { margin-top: 18px; padding: 12px 16px; border: 1px solid var(--control); border-radius: 10px; overflow-wrap: anywhere; }
 h3 { font-size: 16px; }
 #body > h3 { margin: 26px 0 8px; }
@@ -205,10 +214,12 @@ h3 { font-size: 16px; }
     <section class="details" aria-label="Step details">
       <div class="head">
         <div><h2 id="title" tabindex="-1"></h2><p id="when"></p></div>
-        <div id="undo"></div>
+        <div class="row"><div id="verify"></div><div id="undo"></div></div>
       </div>
       <div id="confirm"></div>
+      <div id="check"></div>
       <div id="message" role="status"></div>
+      <div id="review"></div>
       <div id="body"></div>
     </section>
 
@@ -233,7 +244,7 @@ function el(tag, props = {}, ...children) {
     else if (key.startsWith("on")) node.addEventListener(key.slice(2), value);
     else node.setAttribute(key, value);
   }
-  node.append(...children.filter((c) => c !== null && c !== undefined));
+  node.append(...children.filter((c) => c !== null && c !== undefined && c !== ""));
   return node;
 }
 const button = (text, onclick, cls = "btn") => el("button", { type: "button", class: cls, text, onclick });
@@ -282,7 +293,14 @@ const waiting = (s) => s.status === "running" && s.websites.find((w) => w.decisi
 const site = (w) => w.host + (w.port === 443 ? "" : ":" + w.port);
 const failed = (s) => ["failed", "timed_out", "interrupted"].includes(s.status);
 
+// What the verifier said about a step, for the list.
+const CHECKED = { running: "being checked", pass: "verifier: pass", fail: "verifier: problems", unsure: "verifier: unsure" };
 function note(s, gone) {
+  const said = CHECKED[reviews.get(s.number)?.status];
+  return state(s, gone) + (said ? ", " + said : "");
+}
+
+function state(s, gone) {
   if (gone.has(s.number)) return "Undone";
   if (waiting(s)) return "Waiting for you";
   if (s.status === "running") return "Running";
@@ -313,6 +331,10 @@ let offline = false;
 let approvals = [];     // website requests that wait for an answer, oldest first
 let answering = null;   // the one whose answer is on its way
 let armed = 0;          // when its buttons start to work
+let verifier = null;    // which model checks the work, or why none can
+let reviews = new Map(), reviewsAt = 0;  // step -> the verifier's newest review of it
+let checking = null;    // the step that the verifier's form is about
+let starting = false;
 let filter = "All";
 let run, steps, sel, seen, details, detailError, diffs, asking, restoring, message, openAsk;
 const loading = new Set();
@@ -327,6 +349,9 @@ function openRun(next) {
   detailError = null;
   diffs = new Map();
   asking = null;        // the step that the undo confirmation is about
+  reviews = new Map();
+  reviewsAt = 0;
+  checking = null;
   restoring = false;
   message = "";
   cells.clear(); rows.clear();
@@ -399,6 +424,7 @@ async function poll() {
       }
       const [open] = await Promise.all([get("/approvals"), run && update()]);
       approvals = open;
+      if (run) await updateReviews();
       offline = false;
       wait = 1000;
     } catch (error) {
@@ -422,6 +448,18 @@ async function update() {
   if (!run || run.id !== id) return;
   for (const s of data.steps) steps.set(s.number, s);
   if (sel === null || (sel === before && !asking)) sel = seen = newest();
+}
+
+const reviewing = () => [...reviews.values()].find((r) => r.status === "running");
+
+async function updateReviews(now) {
+  if (!now && !reviewing() && Date.now() - reviewsAt < 5000) return;
+  const id = run.id;
+  verifier ??= await get("/verifier");
+  const list = await get(`/runs/${id}/reviews`);
+  if (run?.id !== id) return;
+  reviews = new Map(list.map((r) => [r.step, r]));
+  reviewsAt = Date.now();
 }
 
 async function load(key, path, done, fail) {
@@ -471,6 +509,7 @@ function choose(n, focus) {
   sel = n;
   seen = newest();
   asking = null;
+  checking = null;
   message = "";
   detailError = null;
   render();
@@ -481,8 +520,36 @@ function choose(n, focus) {
   } else if (heading.getBoundingClientRect().top < 0) heading.scrollIntoView({ behavior: smooth() });
 }
 
+function check() {
+  checking = sel;
+  asking = null;
+  message = "";
+  render();
+  $("check").querySelector("h3").focus();
+}
+
+async function startCheck(task) {
+  const id = run.id, step = checking;
+  starting = true;
+  render();
+  try {
+    const review = await (await call(`/runs/${id}/reviews`, { method: "POST", body: JSON.stringify({ step, task }) })).json();
+    if (run?.id === id) reviews.set(step, review);
+    message = "";
+  } catch (error) {
+    if (run?.id === id) message = `The verifier didn't start. ${plain(error.message)}`;
+  }
+  starting = false;
+  if (run?.id !== id) return;
+  checking = null;
+  render();
+  $("title").focus({ preventScroll: true });
+  poll();
+}
+
 function ask() {
   asking = sel;
+  checking = null;
   message = "";
   render();
   const heading = $("confirm").querySelector("h3");
@@ -772,11 +839,65 @@ function drawDetails() {
     slot === "wait" && el("p", { text: "Undo is available when no step is running." })]);
 
   drawConfirm();
+  drawCheck(s);
+  drawReview();
 
   const error = detailError?.step === sel ? detailError.reason : null;
   build($("body"), [run.id, sel, s.status, waiting(s)?.host, Boolean(detail), error].join("|"), () => {
     if (error) return [el("h3", { text: "Couldn't load this step" }), el("p", { text: plain(error) })];
     return [...commandBox(s, detail), ...saveProblems(s, detail), ...changesList(s, detail)];
+  });
+}
+
+function drawCheck(s) {
+  const busy = Boolean(reviewing());
+  build($("verify"), !s.snapshot_complete || s.status === "running" || checking === sel ? "" : busy ? "busy" : "button", () => {
+    if (!s.snapshot_complete || s.status === "running" || checking === sel) return [];
+    const b = button(busy ? "Verifying…" : "Verify", check);
+    b.disabled = busy;
+    return [b];
+  });
+  build($("check"), checking === null ? "" : [run.id, checking, starting, verifier?.model, verifier?.problem].join("|"), () => {
+    if (checking === null) return [];
+    const heading = el("h3", { tabindex: "-1", text: `Have an AI check the work after step ${checking}?` });
+    const no = button("Cancel", () => { checking = null; render(); $("verify").querySelector("button")?.focus(); });
+    if (!verifier?.model) {
+      return [el("div", { class: "panel", role: "group", "aria-label": "Verify" }, heading,
+        el("p", { text: `${plain(verifier?.problem || "not ready yet").replace(/^./, (c) => c.toUpperCase())}. Then restart agentbox serve and reload this page.` }), el("div", { class: "row" }, no))];
+    }
+    const last = [...reviews.values()][0];
+    const box = el("textarea", { id: "task", maxlength: "4000", rows: "3" });
+    box.value = startCheck.task ?? plain(last?.task || run.name);
+    const yes = button(starting ? "Starting…" : "Start checking", () => { startCheck.task = box.value; startCheck(box.value).then(() => { startCheck.task = undefined; }); }, "btn dark");
+    yes.disabled = no.disabled = box.disabled = starting;
+    return [el("div", { class: "panel", role: "group", "aria-label": "Verify" }, heading,
+      el("p", { text: `${plain(verifier.model)} works on a copy of the files, in its own sandbox with no network. The task, the agent's commands and the file contents it reads are sent to ${plain(verifier.host)}, which may charge for it.` }),
+      el("label", { for: "task", text: "What was the agent asked to do?" }), box,
+      el("div", { class: "row" }, yes, no))];
+  });
+}
+
+const VERDICTS = {
+  running: "The verifier is checking this step…", pass: "Verifier: the work looks right", fail: "Verifier: found problems",
+  unsure: "Verifier: couldn't tell", error: "The verifier didn't finish",
+};
+
+function drawReview() {
+  const r = reviews.get(sel), slot = $("review");
+  const open = slot.querySelector("details")?.open;
+  build(slot, r ? [r.id, r.status, r.commands.length].join("|") : "", () => {
+    if (!r) return [];
+    const n = r.commands.length;
+    const ran = n ? el("details", {}, el("summary", { text: `See the ${plural(n, "command")} it ran` }),
+      el("div", { class: "box", tabindex: "0", role: "region", "aria-label": "Commands the verifier ran" }, ...r.commands.flatMap((c) => [
+        el("pre", {}, el("span", { class: "prompt", text: "$ " }), plain(c.command)),
+        el("pre", { class: "out", text: output(c.output) || "(no output)" })]))) : null;
+    if (ran && open) ran.open = true;
+    return [el("div", { class: "review" }, el("h3", { role: "status", text: VERDICTS[r.status] || r.status }),
+      r.summary && el("p", { text: plain(r.summary).replace(/^./, (c) => c.toUpperCase()) }),
+      r.problems.length ? el("ul", {}, ...r.problems.map((p) => el("li", { text: plain(p) }))) : null,
+      el("p", { class: "muted", text: `Task: ${plain(r.task)}` }), ran,
+      r.status === "running" ? null : el("p", { class: "muted", text: `Checked by ${plain(r.model)}, using ${r.tokens} tokens. It's an AI's opinion and can be wrong.` }))];
   });
 }
 
