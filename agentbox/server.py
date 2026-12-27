@@ -1,0 +1,154 @@
+"""A small JSON API over Manager. Every route but /healthz needs the token."""
+from __future__ import annotations
+
+import hmac
+import json
+import re
+import sys
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlsplit
+
+from .manager import Conflict, Invalid, Manager, NotFound, SandboxError
+
+_ROUTE = re.compile(r"/sandboxes(?:/([^/]+)(?:/(exec|files|pause|resume))?)?")
+_CREATE = {"image", "memory_mb", "cpus", "pids", "ttl", "network"}
+_EXEC = {"command", "stdin", "env", "timeout"}
+
+
+class _HTTPError(Exception):
+    def __init__(self, status, message):
+        super().__init__(message)
+        self.status = status
+
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    timeout = 60  # drop clients that stall while sending
+
+    def _send(self, status, body=None, content_type="application/json"):
+        if content_type == "application/json":
+            body = b"" if body is None else json.dumps(body).encode()
+        self.send_response(status)
+        if status != 204:
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body)))
+        if status >= 400:
+            # The request body may be unread, so the connection can't be reused.
+            self.send_header("Connection", "close")
+        self.end_headers()
+        if status != 204:
+            self.wfile.write(body)
+
+    def _body(self):
+        if self.headers.get("Transfer-Encoding"):
+            raise _HTTPError(411, "send a Content-Length")
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = -1
+        if length < 0:
+            raise _HTTPError(400, "bad Content-Length")
+        if length > self.server.manager.policy.max_file_bytes:
+            raise _HTTPError(413, "request is too large")
+        return self.rfile.read(length)
+
+    def _json(self, allowed):
+        try:
+            data = json.loads(self._body() or b"{}")
+        except ValueError:
+            raise _HTTPError(400, "body is not valid JSON") from None
+        if not isinstance(data, dict):
+            raise _HTTPError(400, "body must be a JSON object")
+        if unknown := set(data) - allowed:
+            raise _HTTPError(400, f"unknown fields: {', '.join(sorted(unknown))}")
+        return data
+
+    def _handle(self):
+        try:
+            self._route()
+        except _HTTPError as e:
+            self._send(e.status, {"error": str(e)})
+        except NotFound as e:
+            self._send(404, {"error": str(e)})
+        except Conflict as e:
+            self._send(409, {"error": str(e)})
+        except Invalid as e:
+            self._send(400, {"error": str(e)})
+        except SandboxError as e:
+            self._send(502, {"error": str(e)})
+        except (ConnectionError, TimeoutError):
+            self.close_connection = True
+
+    do_GET = do_POST = do_PUT = do_DELETE = _handle
+
+    def _route(self):
+        url, manager = urlsplit(self.path), self.server.manager
+        if url.path == "/healthz":
+            return self._send(200, {"ok": True})
+        given = self.headers.get("Authorization", "").encode()
+        if not hmac.compare_digest(given, f"Bearer {self.server.token}".encode()):
+            raise _HTTPError(401, "missing or wrong token")
+        match = _ROUTE.fullmatch(url.path)
+        if not match:
+            raise _HTTPError(404, "no such route")
+        sandbox_id, action = match.groups()
+
+        match (self.command, bool(sandbox_id), action):
+            case ("GET", False, None):
+                self._send(200, [s.to_dict() for s in manager.list()])
+            case ("POST", False, None):
+                self._send(201, manager.create(**self._json(_CREATE)).to_dict())
+            case ("GET", True, None):
+                self._send(200, manager.get(sandbox_id).to_dict())
+            case ("DELETE", True, None):
+                manager.delete(sandbox_id)
+                self._send(204)
+            case ("POST", True, "exec"):
+                data = self._json(_EXEC)
+                stdin = data.pop("stdin", "")
+                if not isinstance(stdin, str):
+                    raise _HTTPError(400, "stdin must be a string")
+                if "command" not in data:
+                    raise _HTTPError(400, "command is required")
+                result = manager.exec(sandbox_id, data.pop("command"),
+                                      stdin=stdin.encode(errors="replace"), **data)
+                self._send(200, result.to_dict())
+            case ("POST", True, "pause" | "resume"):
+                self._json(set())
+                self._send(200, getattr(manager, action)(sandbox_id).to_dict())
+            case ("GET" | "PUT", True, "files"):
+                path = parse_qs(url.query).get("path", [""])[0]
+                if self.command == "GET":
+                    self._send(200, manager.read_file(sandbox_id, path),
+                               "application/octet-stream")
+                else:
+                    manager.write_file(sandbox_id, path, self._body())
+                    self._send(204)
+            case _:
+                raise _HTTPError(405, "method not allowed")
+
+
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def __init__(self, address, manager: Manager, token: str):
+        if not token:
+            raise ValueError("a token is required")
+        super().__init__(address, Handler)
+        self.manager, self.token = manager, token
+        self._stop = threading.Event()
+        threading.Thread(target=self._reap, daemon=True).start()
+
+    def _reap(self):
+        # Containers end by themselves when their TTL is up, but paused ones
+        # are frozen and need removing from outside. list() does that.
+        while not self._stop.wait(15):
+            try:
+                self.manager.list()
+            except SandboxError as e:
+                print(f"cleanup failed: {e}", file=sys.stderr)
+
+    def server_close(self):
+        self._stop.set()
+        super().server_close()

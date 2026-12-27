@@ -1,0 +1,345 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Flight recorder</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+body{margin:0;background:#fff}
+a{color:#b23300}a:hover{color:#7d2400}
+*{box-sizing:border-box}
+button{font:inherit;color:inherit;cursor:pointer}
+button:disabled{cursor:not-allowed}
+button:focus-visible{outline:3px solid #1557c0;outline-offset:2px}
+pre{margin:0;font-family:'JetBrains Mono',Consolas,monospace}
+</style>
+</helmet>
+<div style="min-height: 100vh; background: #ffffff; color: #1c1310; font-family: 'Schibsted Grotesk', 'Segoe UI', sans-serif; font-size: 16px; line-height: 1.5">
+
+<header style="display: flex; flex-wrap: wrap; align-items: center; gap: 12px 20px; padding: 14px clamp(16px, 2.5vw, 36px)">
+<div style="display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 18px">
+<svg width="26" height="26" viewBox="0 0 26 26" aria-hidden="true"><rect x="1" y="5" width="24" height="16" rx="4" fill="#ff5b1f"></rect><circle cx="8.5" cy="13" r="3" fill="#1c1310"></circle><circle cx="17.5" cy="13" r="3" fill="#1c1310"></circle></svg>
+agentbox
+</div>
+<h1 style="margin: 0; font-size: 18px; font-weight: 500; flex: 1 1 240px">Add currency conversion to the sales report</h1>
+<div role="status" style="display: flex; align-items: center; gap: 8px; font-weight: 600"><span aria-hidden="true" style="width: 10px; height: 10px; border-radius: 50%; background: {{statusDot}}"></span>{{status}}</div>
+<button type="button" onClick="{{reset}}" style="min-height: 44px; padding: 0 16px; border: 1px solid #8a7a73; border-radius: 8px; background: #ffffff; font-weight: 600">Restart sample</button>
+</header>
+
+<section aria-label="Recording" style="background: #ff5b1f; padding: 20px clamp(16px, 2.5vw, 36px) 18px">
+<div style="display: flex; gap: 12px">
+<div style="flex: none; width: 74px; font-size: 14px; font-weight: 600; line-height: 1.2">
+<div style="height: 34px; padding-top: 8px">Commands</div>
+<div style="height: 76px; padding-top: 22px">Lines<br>changed</div>
+<div style="height: 34px; padding-top: 8px">Websites</div>
+<div style="height: 26px; padding-top: 5px">Step</div>
+</div>
+<div style="flex: 1 1 0; min-width: 0; display: flex; background-image: linear-gradient(#1c1310, #1c1310); background-size: 100% 1px; background-position: 0 72px; background-repeat: no-repeat">
+<sc-for list="{{tape}}" as="t" hint-placeholder-count="12">
+<button type="button" onClick="{{t.pick}}" disabled="{{t.empty}}" aria-label="{{t.label}}" aria-pressed="{{t.on}}" style="flex: 1 1 0; min-width: 0; height: 170px; padding: 0; border: 0; border-radius: 6px; background: {{t.bg}}; opacity: {{t.op}}">
+<span style="display: flex; height: 34px; align-items: center; justify-content: center"><span style="width: 62%; height: 16px; border-radius: 3px; border: {{t.cmdBorder}}; background: {{t.cmdBg}}"></span></span>
+<span style="display: flex; height: 38px; align-items: flex-end; justify-content: center"><span style="width: 38%; height: {{t.up}}; background: #1c1310"></span></span>
+<span style="display: flex; height: 38px; align-items: flex-start; justify-content: center"><span style="width: 38%; height: {{t.down}}; border: {{t.downBorder}}; background: #ffffff"></span></span>
+<span style="display: flex; height: 34px; align-items: center; justify-content: center"><span style="width: 14px; height: 14px; border-radius: 50%; border: {{t.webBorder}}; background: {{t.webBg}}"></span></span>
+<span style="display: block; height: 26px; font-size: 14px; font-weight: 600; line-height: 24px">{{t.n}}</span>
+</button>
+</sc-for>
+</div>
+</div>
+<p style="margin: 8px 0 0 86px; font-size: 14px">Black bars are lines added, white bars are lines removed. An outlined command failed or is waiting.</p>
+</section>
+
+<sc-if value="{{pending}}" hint-placeholder-val="{{true}}">
+<section aria-label="Website request" style="background: #1c1310; color: #ffffff; padding: 22px clamp(16px, 2.5vw, 36px); display: flex; flex-wrap: wrap; align-items: center; gap: 16px 32px">
+<div style="flex: 1 1 380px">
+<h2 style="margin: 0; font-size: 24px; line-height: 1.2; font-weight: 600">The agent wants to reach rates.example.com</h2>
+<p style="margin: 6px 0 0; color: #e6dad4">Step 7 is on hold. It hasn't used this website before in this run. No answer within 2 minutes counts as a block.</p>
+</div>
+<div style="display: flex; flex-wrap: wrap; gap: 10px">
+<button type="button" onClick="{{allowOnce}}" style="min-height: 46px; padding: 0 20px; border: 0; border-radius: 8px; background: #ff5b1f; color: #1c1310; font-weight: 700">Allow once</button>
+<button type="button" onClick="{{allowRun}}" style="min-height: 46px; padding: 0 20px; border: 1px solid #ffffff; border-radius: 8px; background: #1c1310; color: #ffffff; font-weight: 600">Allow for this run</button>
+<button type="button" onClick="{{block}}" style="min-height: 46px; padding: 0 20px; border: 1px solid #ffffff; border-radius: 8px; background: #1c1310; color: #ffffff; font-weight: 600">Block</button>
+</div>
+</section>
+</sc-if>
+
+<sc-if value="{{alert}}" hint-placeholder-val="{{false}}">
+<section aria-label="Deleted files" style="background: #1c1310; color: #ffffff; padding: 22px clamp(16px, 2.5vw, 36px); display: flex; flex-wrap: wrap; align-items: center; gap: 16px 32px">
+<div style="flex: 1 1 380px">
+<h2 style="margin: 0; font-size: 24px; line-height: 1.2; font-weight: 600">The agent deleted your code in step 9</h2>
+<p style="margin: 6px 0 0; color: #e6dad4">Its next command failed because the script is gone. Every file is still saved from step 8.</p>
+</div>
+<button type="button" onClick="{{review8}}" style="min-height: 46px; padding: 0 20px; border: 0; border-radius: 8px; background: #ff5b1f; color: #1c1310; font-weight: 700">Go back to step 8</button>
+</section>
+</sc-if>
+
+<main style="display: flex; flex-wrap: wrap; align-items: flex-start; gap: 28px 36px; padding: 28px clamp(16px, 2.5vw, 36px) 48px">
+
+<section aria-label="Steps" style="flex: 1 1 310px; min-width: 0">
+<div role="group" aria-label="Filter steps" style="display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px">
+<sc-for list="{{filters}}" as="f" hint-placeholder-count="4">
+<button type="button" onClick="{{f.pick}}" aria-pressed="{{f.on}}" style="min-height: 44px; padding: 0 13px; border: 1px solid {{f.line}}; border-radius: 8px; background: {{f.bg}}; color: {{f.ink}}; font-size: 15px; font-weight: 600">{{f.name}}</button>
+</sc-for>
+</div>
+<div style="border-top: 1px solid #d9cfca">
+<sc-for list="{{rows}}" as="r" hint-placeholder-count="7">
+<button type="button" onClick="{{r.pick}}" aria-pressed="{{r.on}}" style="display: flex; gap: 12px; width: 100%; padding: 11px 10px; border: 0; border-bottom: 1px solid #d9cfca; background: {{r.bg}}; text-align: left">
+<span style="flex: none; width: 24px; font-weight: 700">{{r.n}}</span>
+<span style="flex: 1 1 0; min-width: 0">
+<span style="display: block; font-weight: 600; line-height: 1.3; text-decoration: {{r.strike}}">{{r.title}}</span>
+<span style="display: block; margin-top: 2px; font-size: 14px; color: #63534c">{{r.note}}</span>
+</span>
+<span style="flex: none; font-size: 14px; color: #63534c">{{r.time}}</span>
+</button>
+</sc-for>
+</div>
+</section>
+
+<section aria-label="Step details" style="flex: 999 1 460px; min-width: 0">
+<div style="display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 14px 24px">
+<div style="flex: 1 1 280px; min-width: 0">
+<h2 style="margin: 0; font-size: 30px; line-height: 1.12; font-weight: 700">{{cur.title}}</h2>
+<p style="margin: 6px 0 0; color: #63534c">Step {{cur.n}} at {{cur.time}}. {{cur.result}}</p>
+</div>
+<sc-if value="{{canUndo}}" hint-placeholder-val="{{false}}">
+<button type="button" onClick="{{ask}}" style="min-height: 46px; padding: 0 18px; border: 0; border-radius: 8px; background: #1c1310; color: #ffffff; font-weight: 600">Undo to here</button>
+</sc-if>
+<sc-if value="{{undoWait}}" hint-placeholder-val="{{true}}">
+<p style="margin: 0; max-width: 200px; font-size: 14px; color: #63534c">Undo is available when the agent stops.</p>
+</sc-if>
+</div>
+
+<sc-if value="{{confirm}}" hint-placeholder-val="{{false}}">
+<div role="group" aria-label="Confirm undo" style="margin-top: 18px; padding: 18px 20px; background: #ffe9df; border-radius: 10px">
+<h3 style="margin: 0; font-size: 18px">Put the files back to how they were after step {{cur.n}}?</h3>
+<p style="margin: 6px 0 14px">{{impact}} Later steps stay in the history, so you can undo this too. Website requests that already went out can't be taken back.</p>
+<div style="display: flex; flex-wrap: wrap; gap: 10px">
+<button type="button" onClick="{{restore}}" style="min-height: 46px; padding: 0 18px; border: 0; border-radius: 8px; background: #1c1310; color: #ffffff; font-weight: 600">Restore files</button>
+<button type="button" onClick="{{cancel}}" style="min-height: 46px; padding: 0 18px; border: 1px solid #1c1310; border-radius: 8px; background: transparent; font-weight: 600">Cancel</button>
+</div>
+</div>
+</sc-if>
+
+<h3 style="margin: 24px 0 8px; font-size: 16px">Command and output</h3>
+<div style="background: #1c1310; color: #ffffff; border-radius: 10px; padding: 16px 18px; overflow-x: auto">
+<pre style="font-size: 14px; line-height: 1.6"><span style="color: #ff9a70">$ </span>{{cur.cmd}}</pre>
+<pre style="margin-top: 8px; font-size: 14px; line-height: 1.6; color: #e6dad4">{{cur.out}}</pre>
+</div>
+
+<h3 style="margin: 26px 0 8px; font-size: 16px">Files changed</h3>
+<sc-if value="{{noDiff}}" hint-placeholder-val="{{true}}">
+<p style="margin: 0; color: #63534c">{{noDiffText}}</p>
+</sc-if>
+<sc-for list="{{diffs}}" as="d" hint-placeholder-count="1">
+<div style="margin-bottom: 14px; border: 1px solid #d9cfca; border-radius: 10px; overflow: hidden">
+<div style="display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 16px; padding: 10px 14px; border-bottom: 1px solid #d9cfca; font-weight: 600"><span>{{d.path}}</span><span style="font-weight: 500; color: #63534c">{{d.kind}}, {{d.count}}</span></div>
+<div style="overflow-x: auto; padding: 6px 0"><div style="min-width: max-content">
+<sc-for list="{{d.lines}}" as="l" hint-placeholder-count="6">
+<pre style="padding: 0 14px; font-size: 14px; line-height: 1.6; background: {{l.bg}}; color: {{l.ink}}">{{l.text}}</pre>
+</sc-for>
+</div></div>
+</div>
+</sc-for>
+</section>
+
+<aside aria-label="Workspace and websites" style="flex: 1 1 270px; min-width: 0">
+<h3 style="margin: 0 0 8px; font-size: 16px">Workspace after step {{cur.n}}</h3>
+<div style="border-top: 1px solid #d9cfca">
+<sc-for list="{{files}}" as="w" hint-placeholder-count="4">
+<div style="border-bottom: 1px solid #d9cfca">
+<button type="button" onClick="{{w.toggle}}" aria-expanded="{{w.open}}" style="display: flex; justify-content: space-between; align-items: center; gap: 12px; width: 100%; min-height: 44px; padding: 0 4px; border: 0; background: transparent; text-align: left"><span style="min-width: 0; overflow-wrap: anywhere; font-weight: 500">{{w.path}}</span><span style="flex: none; font-size: 14px; color: #63534c">{{w.size}}</span></button>
+<sc-if value="{{w.open}}" hint-placeholder-val="{{false}}">
+<div style="margin-bottom: 10px; padding: 10px 12px; overflow: auto; max-height: 280px; border-radius: 8px; background: #f6f1ee"><pre style="font-size: 13px; line-height: 1.55">{{w.text}}</pre></div>
+</sc-if>
+</div>
+</sc-for>
+</div>
+<h3 style="margin: 28px 0 8px; font-size: 16px">Websites in this run</h3>
+<div style="border-top: 1px solid #d9cfca">
+<sc-for list="{{sites}}" as="s" hint-placeholder-count="2">
+<div style="padding: 10px 4px; border-bottom: 1px solid #d9cfca"><div style="font-weight: 500; overflow-wrap: anywhere">{{s.host}}</div><div style="font-size: 14px; color: #63534c">{{s.rule}}</div></div>
+</sc-for>
+</div>
+<p style="margin: 20px 0 0; font-size: 14px; color: #63534c">Design mockup with sample data. No real agent is running.</p>
+</aside>
+</main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":1060}}'>
+const V1 = `import csv, sys
+
+rows = csv.DictReader(open(sys.argv[1]))
+total = sum(float(r["total"]) for r in rows)
+print(f"Total sales: {total:.2f} USD")`;
+const V2 = V1.replace('r["total"]', 'r["amount"]');
+const V3 = `import csv, json, sys
+
+rates = json.load(open("rates.json"))
+rows = csv.DictReader(open(sys.argv[1]))
+total = sum(float(r["amount"]) for r in rows)
+print(f"Total sales: {total:.2f} USD")
+print(f"In euros: {total * rates['EUR']:.2f} EUR")`;
+const CSV = `date,item,amount
+2026-12-01,Notebook,12.50
+2026-12-02,Desk lamp,40.00
+2026-12-03,Chair,147.50`;
+const TEST = `from subprocess import check_output
+
+def test_total():
+    out = check_output(["python", "src/report.py", "sales.csv"])
+    assert b"200.00 USD" in out`;
+const FETCH = `import urllib.request
+
+url = "https://rates.example.com/latest.json"
+urllib.request.urlretrieve(url, "rates.json")
+print("Saved rates.json")`;
+const F1 = { 'sales.csv': CSV };
+const F2 = { ...F1, 'src/report.py': V1 };
+const F4 = { ...F1, 'src/report.py': V2 };
+const F5 = { ...F4, 'tests/test_report.py': TEST };
+const F6 = { ...F5, 'src/fetch_rates.py': FETCH };
+const BASE = [
+  { n: 1, time: '14:02:11', title: 'Look at the project', cmd: 'cat sales.csv', out: CSV, code: 0, files: F1 },
+  { n: 2, time: '14:02:19', title: 'Write the report script', cmd: 'write src/report.py', out: 'Saved 1 file', code: 0, files: F2 },
+  { n: 3, time: '14:02:24', title: 'Run the report', cmd: 'python src/report.py sales.csv', out: `Traceback (most recent call last):\n  File "src/report.py", line 4, in <module>\nKeyError: 'total'`, code: 1, files: F2 },
+  { n: 4, time: '14:02:33', title: 'Fix the column name', cmd: 'edit src/report.py && python src/report.py sales.csv', out: 'Total sales: 200.00 USD', code: 0, files: F4 },
+  { n: 5, time: '14:02:47', title: 'Add a test', cmd: 'write tests/test_report.py', out: 'Saved 1 file', code: 0, files: F5 },
+  { n: 6, time: '14:02:58', title: 'Write the rates downloader', cmd: 'write src/fetch_rates.py', out: 'Saved 1 file', code: 0, files: F6 },
+  { n: 7, time: '14:03:04', title: 'Download exchange rates', cmd: 'python src/fetch_rates.py', out: 'Waiting for your answer about rates.example.com', code: null, web: 'wait', files: F6 }
+];
+const INK = '#1c1310';
+const count = (s) => s.split('\n').length;
+const plural = (n, w) => n + ' ' + w + (n === 1 ? '' : 's');
+
+function diffLines(a, b) {
+  const x = a === undefined ? [] : a.split('\n'), y = b === undefined ? [] : b.split('\n');
+  const m = Array.from({ length: x.length + 1 }, () => new Array(y.length + 1).fill(0));
+  for (let i = x.length - 1; i >= 0; i--) for (let j = y.length - 1; j >= 0; j--)
+    m[i][j] = x[i] === y[j] ? m[i + 1][j + 1] + 1 : Math.max(m[i + 1][j], m[i][j + 1]);
+  const out = [];
+  let i = 0, j = 0;
+  while (i < x.length || j < y.length) {
+    if (i < x.length && j < y.length && x[i] === y[j]) { out.push([' ', x[i]]); i++; j++; }
+    else if (i < x.length && (j >= y.length || m[i + 1][j] >= m[i][j + 1])) out.push(['-', x[i++]]);
+    else out.push(['+', y[j++]]);
+  }
+  return out;
+}
+function diffFiles(a, b) {
+  return [...new Set([...Object.keys(a), ...Object.keys(b)])].sort().filter((p) => a[p] !== b[p]).map((p) => {
+    const lines = diffLines(a[p], b[p]);
+    const add = lines.filter((l) => l[0] === '+').length, del = lines.filter((l) => l[0] === '-').length;
+    return { path: p, add, del, raw: lines, kind: a[p] === undefined ? 'Added' : b[p] === undefined ? 'Deleted' : 'Edited' };
+  });
+}
+
+class Component extends DCLogic {
+  state = this.start();
+  timers = [];
+  start() {
+    return { log: BASE, sel: 7, pending: true, live: false, confirm: false, filter: 'All', open: null, rule: null };
+  }
+  componentWillUnmount() { this.stop(); }
+  stop() { this.timers.forEach(clearTimeout); this.timers = []; }
+
+  answer(rule) {
+    const ok = rule !== 'Blocked';
+    const rates = '{\n  "base": "USD",\n  "EUR": 0.90\n}';
+    const seven = { ...BASE[6], web: ok ? 'ok' : 'no', code: ok ? 0 : 1,
+      out: ok ? 'Saved rates.json' : 'HTTP Error 403: blocked by agentbox', files: ok ? { ...F6, 'rates.json': rates } : F6 };
+    const F8 = { ...F6, 'rates.json': rates, 'src/report.py': V3 };
+    const next = [
+      { n: 8, time: '14:03:21', title: ok ? 'Convert the total to euros' : 'Use a fixed rate instead', cmd: 'edit src/report.py && python src/report.py sales.csv', out: 'Total sales: 200.00 USD\nIn euros: 180.00 EUR', code: 0, files: F8 },
+      { n: 9, time: '14:03:29', title: 'Clean up temporary files', cmd: 'rm -r src tests', out: '(no output)', code: 0, files: { 'sales.csv': CSV, 'rates.json': rates } },
+      { n: 10, time: '14:03:34', title: 'Run the report again', cmd: 'python src/report.py sales.csv', out: "python: can't open file '/workspace/src/report.py': [Errno 2] No such file or directory", code: 2, files: { 'sales.csv': CSV, 'rates.json': rates } }
+    ];
+    this.setState({ log: [...BASE.slice(0, 6), seven], pending: false, live: true, rule, sel: 7 });
+    const quick = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    next.forEach((s, i) => this.timers.push(setTimeout(() => this.setState((st) => ({
+      log: [...st.log, s], sel: st.sel === s.n - 1 ? s.n : st.sel, live: i < next.length - 1
+    })), quick ? 0 : 1300 * (i + 1))));
+  }
+
+  restore() {
+    this.setState((st) => {
+      const to = st.log[st.sel - 1], n = st.log.length + 1, sec = 34 + (n - 10) * 9;
+      const time = '14:' + String(3 + Math.floor(sec / 60)).padStart(2, '0') + ':' + String(sec % 60).padStart(2, '0');
+      return { confirm: false, sel: n, filter: 'All', log: [...st.log, { n, time, title: 'You went back to step ' + to.n, cmd: 'agentbox undo --to ' + to.n,
+        out: 'Files restored in a fresh sandbox', code: 0, files: to.files, target: to.n }] };
+    });
+  }
+
+  renderVals() {
+    const s = this.state, log = s.log, cur = log[s.sel - 1], last = log[log.length - 1];
+    const active = new Set();
+    for (let k = log.length; k > 0;) { active.add(k); const t = log[k - 1].target; k = t || k - 1; }
+    const all = log.map((x, i) => diffFiles(i ? log[i - 1].files : F1, x.files));
+    const sum = (d, key) => d.reduce((a, f) => a + f[key], 0);
+    const pick = (n) => () => this.setState({ sel: n, confirm: false, open: null });
+    const bar = (v) => (v ? Math.min(36, 5 + Math.sqrt(v) * 7) : 0) + 'px';
+    const failed = (x) => x.code !== 0 && x.code !== null;
+    const note = (x, i) => {
+      const d = all[i];
+      if (!active.has(x.n)) return 'Undone';
+      if (x.web === 'wait') return 'Waiting for you';
+      if (x.web === 'no') return 'Website blocked';
+      if (failed(x)) return 'Failed';
+      const del = d.filter((f) => f.kind === 'Deleted').length;
+      if (del && del === d.length) return plural(del, 'file') + ' deleted';
+      if (d.length) return plural(d.length, 'file') + ' changed' + (x.web ? ', website used' : '');
+      return 'No file changes';
+    };
+    const keep = { All: () => true, Files: (x, i) => all[i].length > 0, Websites: (x) => !!x.web, Failed: failed };
+    const slots = Math.max(12, log.length);
+    const curDiff = all[s.sel - 1];
+    const undo = diffFiles(last.files, cur.files);
+    const back = undo.filter((f) => f.kind === 'Added').length, gone = undo.filter((f) => f.kind === 'Deleted').length, ed = undo.filter((f) => f.kind === 'Edited').length;
+    const parts = [back && plural(back, 'file') + ' will come back', gone && plural(gone, 'file') + ' will be removed', ed && plural(ed, 'file') + ' will return to an earlier version'].filter(Boolean);
+    const stopped = !s.pending && !s.live;
+    const same = undo.length === 0;
+    const status = s.pending ? 'Waiting for you' : s.live ? 'Agent working' : last.target ? 'Files restored' : 'Stopped after an error';
+    return {
+      status, statusDot: s.pending || (stopped && !last.target) ? '#ff5b1f' : '#1557c0',
+      pending: s.pending,
+      alert: stopped && !last.target && !s.confirm,
+      reset: () => { this.stop(); this.setState(this.start()); },
+      allowOnce: () => this.answer('Allowed once, in step 7'),
+      allowRun: () => this.answer('Allowed for this run'),
+      block: () => this.answer('Blocked'),
+      review8: () => this.setState({ sel: 8, confirm: true, open: null }),
+      tape: Array.from({ length: slots }, (_, i) => {
+        const x = log[i];
+        if (!x) return { n: '', empty: true, on: false, label: 'No step yet', bg: 'transparent', op: 1, cmdBorder: '0', cmdBg: 'transparent', up: '0px', down: '0px', downBorder: '0', webBorder: '0', webBg: 'transparent' };
+        const del = sum(all[i], 'del'), hollow = x.code !== 0;
+        return { n: x.n, empty: false, on: x.n === s.sel, pick: pick(x.n), label: 'Step ' + x.n + ': ' + x.title + '. ' + note(x, i),
+          bg: x.n === s.sel ? '#ffc3a8' : 'transparent', op: active.has(x.n) ? 1 : 0.45,
+          cmdBorder: '2px solid ' + INK, cmdBg: hollow ? 'transparent' : INK,
+          up: bar(sum(all[i], 'add')), down: bar(del), downBorder: del ? '2px solid ' + INK : '0',
+          webBorder: x.web ? '3px solid ' + INK : '0', webBg: x.web === 'ok' ? INK : 'transparent' };
+      }),
+      filters: Object.keys(keep).map((name) => ({ name, on: s.filter === name, pick: () => this.setState({ filter: name }),
+        bg: s.filter === name ? INK : '#ffffff', ink: s.filter === name ? '#ffffff' : INK, line: s.filter === name ? INK : '#8a7a73' })),
+      rows: log.map((x, i) => ({ x, i })).filter(({ x, i }) => keep[s.filter](x, i)).reverse().map(({ x, i }) => ({
+        n: x.n, title: x.title, time: x.time, note: note(x, i), on: x.n === s.sel, pick: pick(x.n),
+        bg: x.n === s.sel ? '#ffe9df' : '#ffffff', strike: active.has(x.n) ? 'none' : 'line-through' })),
+      cur: { ...cur, result: cur.code === null ? 'On hold.' : cur.code === 0 ? 'Finished without errors.' : 'Failed with exit code ' + cur.code + '.' },
+      canUndo: stopped && !same && !s.confirm, undoWait: !stopped && s.sel !== log.length,
+      ask: () => this.setState({ confirm: true }), cancel: () => this.setState({ confirm: false }), restore: () => this.restore(),
+      confirm: s.confirm, impact: parts.length ? parts.join(', ') + '.' : '',
+      noDiff: curDiff.length === 0, noDiffText: cur.code === null ? 'Nothing yet. The command is still on hold.' : 'This step changed no files.',
+      diffs: curDiff.map((f) => ({ path: f.path, kind: f.kind, count: [f.add && plural(f.add, 'line') + ' added', f.del && plural(f.del, 'line') + ' removed'].filter(Boolean).join(', '),
+        lines: f.raw.map(([c, t]) => ({ text: (c === '-' ? '\u2212' : c) + ' ' + t, bg: c === '+' ? '#e3edfc' : c === '-' ? '#ffe1d4' : '#ffffff', ink: c === '+' ? '#0d3a80' : c === '-' ? '#7d2400' : INK })) })),
+      files: Object.keys(cur.files).sort().map((p) => ({ path: p, size: plural(count(cur.files[p]), 'line'), text: cur.files[p], open: s.open === p,
+        toggle: () => this.setState({ open: s.open === p ? null : p }) })),
+      sites: [{ host: 'rates.example.com', rule: s.rule || 'Waiting for your answer' }]
+    };
+  }
+}
+</script>
+</body>
+</html>
