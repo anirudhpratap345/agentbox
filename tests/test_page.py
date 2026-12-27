@@ -8,6 +8,7 @@ import re
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -116,6 +117,14 @@ def test_serve_prints_a_link_with_the_token(tmp_path):
 
 def test_the_demo_agent_tells_its_story(rec, server):
     env = {**os.environ, "AGENTBOX_DATA": str(rec.store.root)}
+
+    def block():  # so that the test doesn't depend on the internet
+        while not (waiting := rec.approvals()):
+            time.sleep(0.1)
+        assert waiting[0]["host"] == "www.ecb.europa.eu"
+        rec.answer(waiting[0]["id"], "block")
+
+    threading.Thread(target=block, daemon=True).start()
     done = subprocess.run(
         [sys.executable, str(ROOT / "examples" / "demo_agent.py"), "--pause", "0",
          "--server", f"http://127.0.0.1:{server.server_port}"], env=env, capture_output=True)
@@ -124,6 +133,8 @@ def test_the_demo_agent_tells_its_story(rec, server):
         run = rec.runs()[0]["id"]
         steps = rec.steps(run)["steps"]
         assert [s["number"] for s in steps if s["status"] == "failed"] == [3, 7, 10]
+        assert steps[7]["websites"] == [
+            {"host": "www.ecb.europa.eu", "port": 443, "decision": "block"}]
         assert steps[8]["title"] == "Use a fixed rate instead"
         assert "In euros: 180.00 EUR" in rec.step(run, 8)["stdout"]
         assert steps[9]["changes"]["deleted"] == 3

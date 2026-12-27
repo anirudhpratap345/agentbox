@@ -39,6 +39,8 @@ def _parser():
     p.add_argument("--from", dest="from_dir", metavar="DIR", help="copy a project in")
     p.add_argument("--ttl", type=int, default=3600,
                    help="seconds each of its sandboxes lasts; the run outlives them")
+    p.add_argument("--network", choices=("none", "ask"), default="none",
+                   help="ask: you decide about each website on the timeline page")
     p = sub.add_parser("step", help="run and record a command in a run",
                        usage="agentbox step RUN [--timeout S] [--title TITLE] -- COMMAND...")
     p.add_argument("--timeout", type=float, default=30)
@@ -232,6 +234,7 @@ def _doctor(manager):
     if manager.runtime and manager.runtime not in runtimes:
         print(f"problem: {manager.runtime} is not installed")
         return 1
+    print(f"asking about websites: {manager.gate_problem() or 'ok'}")
     if "runsc" not in (manager.runtime or ""):
         print("warning: unless this runtime is gVisor or Kata, sandboxes share the host "
               "kernel.\n         Use --runtime runsc before running hostile code.")
@@ -248,13 +251,17 @@ def _run(args):
     match args.cmd:
         case "start":
             run = recorder.start(args.name, args.from_dir, image=args.image, cpus=args.cpus,
-                                 memory_mb=args.memory, pids=args.pids, ttl=args.ttl)
+                                 memory_mb=args.memory, pids=args.pids, ttl=args.ttl,
+                                 network=args.network)
             # Only the id goes to stdout, so that RUN=$(agentbox start) works.
             print(run["id"], flush=True)
             for item in run["skipped"]:
                 print(f"skipped {_line(item['path'])}: {_line(item['reason'])}", file=sys.stderr)
             print(f"agent token (shown once): {run['agent_token']}", file=sys.stderr)
         case "step":
+            recorder.on_question = lambda host, port: print(
+                f"agentbox: waiting for you to allow {host} on the timeline page (agentbox serve)",
+                file=sys.stderr, flush=True)
             done = recorder.exec(args.run, args.command, timeout=args.timeout, title=args.title)
             code = _print_result(done.result, args.timeout, "its last saved files were restored")
             step = recorder.steps(args.run, done.step - 1)["steps"][0]

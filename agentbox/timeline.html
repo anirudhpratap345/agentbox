@@ -52,7 +52,9 @@ select { min-height: 44px; width: 260px; max-width: 100%; padding: 0 10px; borde
 .labels { flex: none; width: 74px; font-size: 14px; font-weight: 600; line-height: 1.2; }
 .labels div:nth-child(1) { height: 34px; padding-top: 8px; }
 .labels div:nth-child(2) { height: 76px; padding-top: 22px; }
-.labels div:nth-child(3) { height: 26px; padding-top: 5px; }
+.labels div:nth-child(3) { display: none; height: 34px; padding-top: 8px; }
+.labels div:nth-child(4) { height: 26px; padding-top: 5px; }
+.web .labels div:nth-child(3) { display: block; }
 .tape-scroll { flex: 1 1 0; min-width: 0; overflow-x: auto; scrollbar-color: var(--ink) transparent; scrollbar-width: thin; }
 .tape { display: flex; width: max-content; min-width: 100%; background: linear-gradient(var(--ink), var(--ink)) 0 72px / 100% 1px no-repeat; }
 .tape > * { flex: 1 1 0; min-width: 28px; height: 136px; }
@@ -67,12 +69,17 @@ select { min-height: 44px; width: 260px; max-width: 100%; padding: 0 10px; borde
 .t-up i { width: 38%; background: var(--ink); }
 .t-down { height: 38px; align-items: flex-start; }
 .t-down i { width: 38%; background: #fff; border: 2px solid var(--ink); }
+.tape .t-web { display: none; height: 34px; align-items: center; }
+.web .tape .t-web { display: flex; }
+.web .tape > * { height: 170px; }
+.t-web i { width: 14px; height: 14px; border: 3px solid var(--ink); border-radius: 50%; }
+.t-web i.used { background: var(--ink); }
 .t-n { height: 26px; font-size: 14px; font-weight: 600; line-height: 24px; }
 .key { margin: 8px 0 0 86px; font-size: 14px; }
 
 .bar { display: flex; flex-wrap: wrap; align-items: center; gap: 16px 32px; padding: 22px var(--side); background: var(--ink); color: #fff; }
 .bar > div:first-child { flex: 1 1 380px; min-width: 0; }
-.bar h2 { font-size: 24px; line-height: 1.2; font-weight: 600; }
+.bar h2 { font-size: 24px; line-height: 1.2; font-weight: 600; overflow-wrap: anywhere; }
 .bar p { margin-top: 6px; color: var(--on-ink); }
 .bar .btn { padding: 0 20px; border-color: #fff; }
 .bar .btn.go { background: var(--orange); border-color: var(--orange); color: var(--ink); font-weight: 700; }
@@ -130,6 +137,10 @@ h3 { font-size: 16px; }
 .diff > .btn { margin: 0 14px 12px; }
 
 .side h3 { margin-bottom: 8px; }
+#sites h3 { margin-top: 28px; }
+.sites { border-top: 1px solid var(--line); }
+.sites > div { padding: 10px 4px; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; font-weight: 500; }
+.sites span { display: block; font-size: 14px; font-weight: 400; color: var(--muted); }
 .files { border-top: 1px solid var(--line); }
 .files > div { border-bottom: 1px solid var(--line); }
 .files button { display: flex; justify-content: space-between; align-items: center; gap: 12px; width: 100%; min-height: 44px; padding: 8px 4px; border: 0; background: transparent; text-align: left; font-weight: 500; }
@@ -173,12 +184,14 @@ h3 { font-size: 16px; }
 <div id="app" hidden>
   <section class="strip" aria-label="Recording">
     <div class="tape-row">
-      <div class="labels" aria-hidden="true"><div>Commands</div><div>Lines<br>changed</div><div>Step</div></div>
+      <div class="labels" aria-hidden="true"><div>Commands</div><div>Lines<br>changed</div><div>Websites</div><div>Step</div></div>
       <div class="tape-scroll" id="scroll"><div class="tape" id="tape" role="toolbar" aria-label="Steps, oldest first. Use the arrow keys to move."></div></div>
     </div>
-    <p class="key">Black bars are lines added, white bars are lines removed. An outlined command failed or is still running.</p>
+    <p class="key">Black bars are lines added, white bars are lines removed. An outlined command failed or hasn't finished.</p>
   </section>
 
+  <div class="sr" id="alert" role="alert"></div>
+  <section class="bar" id="request" aria-label="Website request" hidden></section>
   <section class="bar" id="deleted" aria-label="Deleted files" hidden></section>
 
   <main>
@@ -199,7 +212,7 @@ h3 { font-size: 16px; }
       <div id="body"></div>
     </section>
 
-    <aside class="side" id="side" aria-label="Workspace"></aside>
+    <aside class="side" id="side" aria-label="Workspace and websites"><div id="files"></div><div id="sites"></div></aside>
   </main>
 </div>
 
@@ -264,20 +277,27 @@ function title(s) {
   }
 }
 const total = (c) => (c ? c.added + c.edited + c.deleted : 0);
+const used = (w) => w.decision === "once" || w.decision === "run";
+const waiting = (s) => s.status === "running" && s.websites.find((w) => w.decision === null);
+const site = (w) => w.host + (w.port === 443 ? "" : ":" + w.port);
 const failed = (s) => ["failed", "timed_out", "interrupted"].includes(s.status);
 
 function note(s, gone) {
   if (gone.has(s.number)) return "Undone";
+  if (waiting(s)) return "Waiting for you";
   if (s.status === "running") return "Running";
+  if (s.websites.length && !s.websites.every(used)) return "Website blocked";
   if (s.status === "timed_out") return "Timed out";
   if (s.status === "interrupted") return "Interrupted";
   if (s.status === "failed") return "Failed";
   if (!s.changes) return "Files not saved";
-  if (s.changes.deleted && s.changes.deleted === total(s.changes)) return plural(s.changes.deleted, "file") + " deleted";
-  return total(s.changes) ? plural(total(s.changes), "file") + " changed" : "No file changes";
+  const web = s.websites.length ? ", website used" : "";
+  if (s.changes.deleted && s.changes.deleted === total(s.changes)) return plural(s.changes.deleted, "file") + " deleted" + web;
+  return (total(s.changes) ? plural(total(s.changes), "file") + " changed" : "No file changes") + web;
 }
 
 function result(s) {
+  if (waiting(s)) return "On hold.";
   if (s.status === "running") return `Running for ${Math.max(0, Math.round((Date.now() - new Date(s.started_at)) / 1000))} s.`;
   if (s.status === "timed_out") return "Timed out and was stopped.";
   if (s.status === "interrupted") return "Interrupted.";
@@ -290,6 +310,9 @@ function result(s) {
 let token = null;
 let runs = null;        // null until the first answer
 let offline = false;
+let approvals = [];     // website requests that wait for an answer, oldest first
+let answering = null;   // the one whose answer is on its way
+let armed = 0;          // when its buttons start to work
 let filter = "All";
 let run, steps, sel, seen, details, detailError, diffs, asking, restoring, message, openAsk;
 const loading = new Set();
@@ -374,7 +397,8 @@ async function poll() {
           if (lost) message = "The run you were looking at was deleted.";
         }
       }
-      if (run) await update();
+      const [open] = await Promise.all([get("/approvals"), run && update()]);
+      approvals = open;
       offline = false;
       wait = 1000;
     } catch (error) {
@@ -496,6 +520,26 @@ async function restore() {
   }
 }
 
+async function answer(id, decision) {
+  answering = id;
+  render();
+  const had = $("request").contains(document.activeElement) || document.activeElement === document.body;
+  try {
+    await call(`/approvals/${id}`, { method: "POST", body: JSON.stringify({ decision }) });
+    message = "";
+  } catch (error) {
+    message = error.status === 409 || error.status === 404
+      ? "That website request was already answered, or ran out of time."
+      : `Your answer didn't get through. ${plain(error.message)}`;
+    if (error.offline) { answering = null; render(); return; }
+  }
+  answering = null;
+  approvals = approvals.filter((r) => r.id !== id);
+  render();
+  if (had) $("title").focus({ preventScroll: true });
+  poll();
+}
+
 // -- drawing ---------------------------------------------------------------
 
 function render() {
@@ -508,10 +552,11 @@ function render() {
   drawRuns();
   const active = running(), last = steps?.get(newest());
   const status = !token ? "Not connected" : offline ? "Disconnected" : !runs ? "Connecting…" : !last ? "Ready"
+    : approvals.length ? "Waiting for you"
     : active ? `Running step ${active.number}` : last.kind === "undo" ? "Files restored"
     : ["failed", "timed_out"].includes(last.status) ? "Last command failed" : "Ready";
   text($("status"), status);
-  $("dot").className = "dot" + (/^(Not|Disc|Last)/.test(status) ? " hot" : "");
+  $("dot").className = "dot" + (/^(Not|Disc|Last|Wait)/.test(status) ? " hot" : "");
   text($("name"), live ? plain(run.name) : "Timeline");
   if (!live) return;
 
@@ -526,7 +571,9 @@ function render() {
     }
   }
   const gone = undone();
+  $("app").classList.toggle("web", [...steps.values()].some((s) => s.websites.length));
   drawTape(gone);
+  drawRequest();
   drawDeleted(gone);
   drawList(gone);
   drawDetails();
@@ -575,16 +622,18 @@ function drawTape(gone) {
     if (!cell) {
       cell = el("button", { type: "button", onclick: () => choose(s.number) },
         el("span", { class: "t-cmd" }, el("i")), el("span", { class: "t-up" }, el("i")),
-        el("span", { class: "t-down" }, el("i")), el("span", { class: "t-n", text: s.number }));
+        el("span", { class: "t-down" }, el("i")), el("span", { class: "t-web" }, el("i")), el("span", { class: "t-n", text: s.number }));
       cells.set(s.number, cell);
       tape.insertBefore(cell, tape.querySelector("div"));
       added = true;
     }
-    const [cmd, up, down] = cell.querySelectorAll("i");
+    const [cmd, up, down, web] = cell.querySelectorAll("i");
     cmd.className = s.status === "ok" ? "" : "hollow";
     up.style.height = height(s.changes?.lines_added);
     down.style.height = height(s.changes?.lines_removed);
     down.hidden = !s.changes?.lines_removed;
+    web.hidden = !s.websites.length;
+    web.className = s.websites.length && s.websites.every(used) ? "used" : "";
     cell.className = gone.has(s.number) ? "undone" : "";
     const label = `Step ${s.number}: ${title(s)}. ${note(s, gone)}`;
     if (cell.getAttribute("aria-label") !== label) cell.setAttribute("aria-label", label);
@@ -603,9 +652,41 @@ function drawTape(gone) {
   }
 }
 
+const ANSWERS = {
+  once: "You allowed it once", run: "You allowed it for this run", block: "You blocked it",
+  timeout: "It was blocked because nobody answered", ended: "It gave up waiting for an answer",
+};
+
+function drawRequest() {
+  const r = approvals[0], bar = $("request");
+  show(bar, Boolean(r));
+  if (!r) { bar.dataset.key = ""; bar.replaceChildren(); text($("alert"), ""); return; }
+  if (build(bar, r.id, () => [
+    el("div", {}, el("h2", { text: `The agent wants to reach ${site(r)}` }), el("p")),
+    el("div", { class: "row" },
+      button("Allow once", () => answer(r.id, "once"), "btn go"),
+      button("Allow for this run", () => answer(r.id, "run")),
+      button("Block", () => answer(r.id, "block")))])) {
+    // A second click on the last question must not answer this one.
+    armed = Date.now() + 700;
+    setTimeout(render, 710);
+    text($("alert"), `The agent wants to reach ${site(r)}. Step ${r.step} is on hold.`);
+  }
+  const here = r.run_id === run.id;
+  const before = here && [...steps.values()].filter((s) => s.number < r.step).sort((a, b) => b.number - a.number)
+    .map((s) => [s.number, s.websites.find((w) => w.host === r.host && w.port === r.port)]).find(([, w]) => w);
+  const where = here ? "" : ` of “${cut(plain(runs?.find((x) => x.id === r.run_id)?.name || r.run_id), 60)}”`;
+  const left = Math.max(0, r.seconds_left);
+  text(bar.querySelector("p"), `Step ${r.step}${where} is on hold. `
+    + (!here ? "" : before ? `${ANSWERS[before[1].decision]} in step ${before[0]}. ` : "It hasn't used this website before in this run. ")
+    + `It will be blocked in ${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")} if you don't answer.`
+    + (approvals.length > 1 ? ` ${approvals.length - 1} more waiting.` : ""));
+  for (const b of bar.querySelectorAll("button")) b.disabled = answering === r.id || Date.now() < armed;
+}
+
 function drawDeleted(gone) {
   // The newest step that removed at least two files and half of the workspace.
-  const s = running() || asking !== null || restoring ? null : [...steps.values()].sort((a, b) => b.number - a.number)
+  const s = approvals.length || running() || asking !== null || restoring ? null : [...steps.values()].sort((a, b) => b.number - a.number)
     .find((x) => x.kind === "exec" && !gone.has(x.number) && x.changes && x.changes.deleted >= 2
       && x.changes.deleted * 2 >= x.file_count + x.changes.deleted - x.changes.added);
   const key = s && `dismissed:${run.id}:${s.number}`;
@@ -693,7 +774,7 @@ function drawDetails() {
   drawConfirm();
 
   const error = detailError?.step === sel ? detailError.reason : null;
-  build($("body"), [run.id, sel, s.status, Boolean(detail), error].join("|"), () => {
+  build($("body"), [run.id, sel, s.status, waiting(s)?.host, Boolean(detail), error].join("|"), () => {
     if (error) return [el("h3", { text: "Couldn't load this step" }), el("p", { text: plain(error) })];
     return [...commandBox(s, detail), ...saveProblems(s, detail), ...changesList(s, detail)];
   });
@@ -713,7 +794,8 @@ function drawConfirm() {
       : !diff ? "Checking what will change…"
       : (parts.length ? parts.join(", ") + ". " : "")
         + (diff.complete ? "" : `Some files after step ${newest()} couldn't be saved, so other files may change too. `)
-        + "Later steps stay in the history, so you can undo this too.";
+        + "Later steps stay in the history, so you can undo this too."
+        + ([...steps.values()].some((s) => s.websites.some(used)) ? " Website requests that already went out can't be taken back." : "");
     const yes = button("Restore files", restore, "btn dark"), no = button("Cancel", cancel);
     yes.disabled = restoring || !diff;
     no.disabled = restoring;
@@ -731,7 +813,8 @@ function commandBox(s, detail) {
     return [el("h3", { text: "What happened" }), el("p", { text: `${what} Files restored from step ${s.target_step}.` })];
   }
   const out = [];
-  if (s.status === "running") out.push(el("pre", { class: "out", text: "Running. The output appears when the command ends." }));
+  if (s.status === "running") out.push(el("pre", { class: "out", text: waiting(s)
+    ? `Waiting for your answer about ${site(waiting(s))}` : "Running. The output appears when the command ends." }));
   else if (!detail) out.push(el("pre", { class: "out", text: "Loading…" }));
   else {
     if (s.kind === "undo") out.push(el("pre", { class: "out", text: "Files restored in a fresh sandbox" }));
@@ -759,7 +842,7 @@ function saveProblems(s, detail) {
 function changesList(s, detail) {
   const heading = el("h3", { text: "Files changed" });
   const say = (words) => [heading, el("p", { class: "muted", text: words })];
-  if (s.status === "running") return say("Nothing yet. The command is still running.");
+  if (s.status === "running") return say(`Nothing yet. The command is ${waiting(s) ? "on hold" : "still running"}.`);
   if (!detail) return say("Loading…");
   if (s.kind === "start") return [];
   if (!s.changes) return say("The files after this step were not saved.");
@@ -817,7 +900,14 @@ function diffBox(d) {
 
 function drawSide() {
   const s = steps.get(sel), detail = details.get(sel);
-  build($("side"), [run.id, sel, s.status, Boolean(detail)].join("|"), () => {
+  // The latest answer for each website.
+  const sites = new Map();
+  for (const x of [...steps.values()].sort((a, b) => a.number - b.number)) for (const w of x.websites) sites.set(site(w), [w.decision, x.number]);
+  build($("sites"), JSON.stringify([...sites]), () => (sites.size ? [el("h3", { text: "Websites in this run" }),
+    el("div", { class: "sites" }, ...[...sites].map(([name, [decision, n]]) => el("div", { text: name }, el("span", { text: {
+      once: `Allowed once, in step ${n}`, run: "Allowed for this run", block: `Blocked in step ${n}`,
+      timeout: `Blocked in step ${n}, because nobody answered`, ended: `Not answered before step ${n} ended` }[decision] || "Waiting for your answer" }))))] : []));
+  build($("files"), [run.id, sel, s.status, Boolean(detail)].join("|"), () => {
     const heading = el("h3", { text: `Workspace after step ${sel}` });
     const say = (words) => [heading, el("p", { class: "muted", text: words })];
     if (s.status === "running") return say("The files are saved when the command ends.");

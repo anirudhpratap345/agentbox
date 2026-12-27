@@ -14,6 +14,7 @@ import os
 import posixpath
 import re
 import secrets
+import sqlite3
 import stat
 import subprocess
 import tarfile
@@ -28,9 +29,10 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 
+from . import gateway
 from .manager import (
     USER, WORKDIR, Conflict, ExecResult, Invalid, Manager, NotFound, SandboxError,
-    _Capture, _number,
+    _Capture, _feed_line, _number,
 )
 from .store import CHUNK, Entry, Store
 
@@ -43,6 +45,8 @@ MAX_DIFF_TOTAL = 20_000_000
 MAX_DIFF_WORK = 20_000_000
 
 _TAR_ERROR = re.compile(r"tar: (.+?): (Cannot .+|.*[Pp]ermission denied|socket ignored)")
+
+ALLOWED = ("once", "run")
 
 INTERRUPTED = "AgentBox stopped before this step finished"
 WHY_REBUILT = {
@@ -199,16 +203,127 @@ def _diff_lines(old, new, budget):
     return lines
 
 
+class _Gate:
+    """The host's side of a network gate, for one command.
+
+    Questions and answers go through the database, so the owner can answer from
+    any process. This one passes the answers on.
+    """
+
+    def __init__(self, recorder, run_id, sandbox_id, runtime):
+        self.recorder, self.store = recorder, recorder.store
+        self.run_id, self.sandbox_id, self.step = run_id, sandbox_id, None
+        self.manager = Manager(recorder.manager.policy, runtime)
+        self.open = {}  # question id -> (host, port, deadline)
+        self.failed, self.address = False, None
+        self.ready, self.stopping = threading.Event(), threading.Event()
+        self.proc = self.manager.start_gate(sandbox_id)
+        self.errors = _Capture(self.proc.stderr, 4000)
+        _feed_line(self.proc.stdin, recorder.gate_test)
+        self.threads = [threading.Thread(target=t, daemon=True)
+                        for t in (self._read, self._answer)]
+        for thread in self.threads:
+            thread.start()
+        if not self.ready.wait(30) or self.address is None:
+            self.stop()
+            raise SandboxError("the network gate did not start: "
+                               + (self.errors.data.decode(errors="replace").strip()[-500:]
+                                  or "no reason given"))
+
+    def env(self):
+        # These only tell well-behaved programs where the gate is. What enforces
+        # the rule is that the sandbox's network leads nowhere else.
+        proxy = f"http://{self.address}:{gateway.PORT}"
+        return {**{n: proxy for n in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy")},
+                "NO_PROXY": "localhost,127.0.0.1", "no_proxy": "localhost,127.0.0.1"}
+
+    def paused(self):
+        return bool(self.open)
+
+    def _read(self):
+        try:
+            while line := self.proc.stdout.readline(gateway.CHUNK):
+                message = json.loads(line)
+                if "ready" in message:
+                    self.address = message["ready"]
+                    self.ready.set()
+                else:
+                    self._ask(message["ask"], message["port"])
+        except Exception as e:  # the gate holds or refuses what it gets no answer for
+            self.failed = str(e)
+        if not self.stopping.is_set():
+            self.failed = self.failed or "it stopped"
+        self.ready.set()
+
+    def _ask(self, host, port):
+        # The gate has checked this, but it is the part that hostile code talks to.
+        if gateway.clean_host(host) != host or port not in (80, 443):
+            raise SandboxError("the gate sent a bad website name")
+        now, question = time.time(), secrets.token_hex(8)
+        with self.store.tx() as db:
+            allowed = db.execute(
+                "SELECT 1 FROM network_requests WHERE run_id = ? AND host = ? AND port = ?"
+                " AND decision = 'run'", (self.run_id, host, port)).fetchone()
+            db.execute("INSERT INTO network_requests VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                       (question, self.run_id, self.step, host, port, now,
+                        "run" if allowed else None, now if allowed else None))
+        if allowed:
+            self._tell(host, port, True)
+            return
+        self.open[question] = (host, port, now + self.recorder.question_seconds)
+        self.recorder.on_question(host, port)
+
+    def _tell(self, host, port, allow):
+        _feed_line(self.proc.stdin, {"host": host, "port": port, "allow": allow})
+
+    def _answer(self):
+        while not self.stopping.wait(0.2):
+            for question, (host, port, deadline) in list(self.open.items()):
+                try:
+                    with self.store.db() as db:
+                        if time.time() >= deadline:
+                            self._close(db, "timeout", "id = ?", question)
+                        decision = db.execute("SELECT decision FROM network_requests"
+                                              " WHERE id = ?", (question,)).fetchone()
+                except sqlite3.Error:
+                    continue  # busy; ask again
+                if decision is None or decision[0]:
+                    self._tell(host, port, decision is not None and decision[0] in ALLOWED)
+                    del self.open[question]
+
+    @staticmethod
+    def _close(db, decision, where, *values):
+        db.execute(f"UPDATE network_requests SET decision = ?, decided_at = ?"
+                   f" WHERE decision IS NULL AND {where}", (decision, time.time(), *values))
+
+    def stop(self):
+        self.stopping.set()
+        # A command can end the moment its gate dies, before _read has noticed.
+        if self.manager.stop_gate(self.sandbox_id, self.proc):
+            self.failed = self.failed or "it stopped"
+        for thread in self.threads:
+            thread.join(10)
+        self.open.clear()
+        with self.store.db() as db:
+            self._close(db, "ended", "run_id = ? AND step_number = ?", self.run_id, self.step)
+
+
 class Recorder:
     def __init__(self, manager: Manager | None = None, store: Store | None = None, *,
                  max_snapshot_bytes=512 * 2**20, max_snapshot_entries=50_000,
-                 snapshot_timeout=60, lease_seconds=30):
+                 snapshot_timeout=60, lease_seconds=30, question_seconds=120, gate_test=None):
         self.manager = manager or Manager()
         self.store = store or Store()
         self.max_snapshot_bytes = max_snapshot_bytes
         self.max_snapshot_entries = max_snapshot_entries
         self.snapshot_timeout = snapshot_timeout
         self.lease_seconds = lease_seconds
+        self.question_seconds = question_seconds
+        # For agentbox's own tests: {"test_names": {host: address}, "test_addresses":
+        # [address]} lets local containers stand in for websites. Nothing in the
+        # CLI or the API sets it.
+        self.gate_test = gate_test or {}
+        self.on_question = lambda host, port: None
 
     # -- leases ------------------------------------------------------------
 
@@ -275,6 +390,7 @@ class Recorder:
             db.execute("UPDATE generations SET status = 'ended', ended_at = ?,"
                        " end_reason = 'interrupted' WHERE run_id = ? AND status = 'active'",
                        (now, run_id))
+        _Gate._close(db, "ended", "run_id = ?", run_id)
 
     def _settle(self, run_id):
         """Before reading a run, close a step whose AgentBox process has died."""
@@ -307,6 +423,7 @@ class Recorder:
         # gVisor could quietly resume under plain Docker.
         settings = dict(settings)
         runtime = settings.pop("runtime")
+        settings["gated"] = settings.pop("network") == "ask"
         policy = replace(self.manager.policy,
                          max_sandboxes=self.manager.policy.max_sandboxes + extra)
         return Manager(policy, runtime).create(**settings)
@@ -602,8 +719,18 @@ class Recorder:
         return found, skipped
 
     def start(self, name=None, from_dir=None, *, image="python:3.12-slim", memory_mb=512,
-              cpus=1.0, pids=128, ttl=3600) -> dict:
-        """Start a run. The result holds its agent token, which is not stored."""
+              cpus=1.0, pids=128, ttl=3600, network="none") -> dict:
+        """Start a run. The result holds its agent token, which is not stored.
+
+        With network="ask", the owner is asked about each website. Otherwise
+        the run has no network at all.
+        """
+        if network not in ("none", "ask"):
+            raise Invalid('network must be "none" or "ask"')
+        if network == "ask":
+            if problem := self.manager.gate_problem():
+                raise Invalid(problem)
+            self.manager.pull_gate()
         name = self._label("name", name)
         found, left_out = [], []
         if from_dir is not None:
@@ -613,7 +740,7 @@ class Recorder:
             name = name or root.name
             found, left_out = self._scan(root)
         settings = dict(image=image, memory_mb=memory_mb, cpus=cpus, pids=pids, ttl=ttl,
-                        network=False, runtime=self.manager.runtime)
+                        network=network, runtime=self.manager.runtime)
         run_id, token = secrets.token_hex(6), secrets.token_urlsafe(32)
         began = time.time()
         box = self._create(settings)
@@ -682,8 +809,11 @@ class Recorder:
         self.manager._argv(command)
         _number("timeout", timeout, 0.1, self.manager.policy.max_exec_timeout, integer=False)
         title = self._label("title", title)
-        return self._record(run_id, "exec", command, title,
-                            lambda box: self.manager.exec(box, command, timeout=timeout))
+        return self._record(
+            run_id, "exec", command, title,
+            lambda box, gate: self.manager.exec(
+                box, command, timeout=timeout, env=gate and gate.env(),
+                paused=gate and gate.paused))
 
     def write_file(self, run_id, path, data: bytes) -> int:
         """Write a file as a recorded step. Returns the step's number."""
@@ -697,7 +827,7 @@ class Recorder:
         if len(data) > self.manager.policy.max_file_bytes:
             raise Invalid("file is too large")
 
-        def write(box):
+        def write(box, gate):
             began = time.monotonic()
             code, message = 0, b""
             try:
@@ -732,16 +862,24 @@ class Recorder:
     def _record(self, run_id, kind, command, title, action) -> StepResult:
         with self._lease(run_id) as lease:
             generation, box = self._ready(lease)
-            with self._own(lease) as db:
-                number = self._next_step(db, run_id)
-                db.execute(
-                    "INSERT INTO steps (run_id, number, kind, status, title, command,"
-                    " started_at, generation) VALUES (?, ?, ?, 'running', ?, ?, ?, ?)",
-                    (run_id, number, kind, title, json.dumps(command), time.time(), generation))
-
-            result = action(box)
-            # A process left behind could change files after its step has ended.
-            lost = self.manager._kill_all(box) or result.reset
+            gate = None
+            if kind == "exec" and lease.settings["network"] == "ask":
+                gate = _Gate(self, run_id, box, lease.settings["runtime"])
+            try:
+                with self._own(lease) as db:
+                    number = self._next_step(db, run_id)
+                    if gate:
+                        gate.step = number
+                    db.execute(
+                        "INSERT INTO steps (run_id, number, kind, status, title, command,"
+                        " started_at, generation) VALUES (?, ?, ?, 'running', ?, ?, ?, ?)",
+                        (run_id, number, kind, title, json.dumps(command), time.time(), generation))
+                result = action(box, gate)
+                # A process left behind could change files after its step has ended.
+                lost = self.manager._kill_all(box) or result.reset
+            finally:
+                if gate:
+                    gate.stop()
             with self.store.saving():
                 entries, skipped, complete, note = {}, [], False, None
                 if not lost:
@@ -755,6 +893,9 @@ class Recorder:
                 if end_reason:
                     note = {"reset": "The sandbox was reset before the files could be saved",
                             "expired": "The sandbox ended before the files could be saved"}[end_reason]
+                if gate and gate.failed:
+                    note = "; ".join(filter(None, [
+                        note, f"The network gate failed, so websites were blocked: {gate.failed}"]))
 
                 stdout, stderr = self.store.put(result.stdout), self.store.put(result.stderr)
                 with self.store.db() as db:
@@ -895,6 +1036,48 @@ class Recorder:
                 db.execute("DELETE FROM runs WHERE id = ?", (run_id,))
             return self.store.sweep()
 
+    # -- website requests --------------------------------------------------
+
+    _OPEN = (" FROM network_requests JOIN steps ON steps.run_id = network_requests.run_id"
+             " AND number = step_number WHERE decision IS NULL AND status = 'running'"
+             " AND asked_at > ?")
+
+    def approvals(self) -> list[dict]:
+        """The website requests that are waiting for an answer, oldest first."""
+        now = time.time()
+        with self.store.db() as db:
+            rows = db.execute(f"SELECT network_requests.*{self._OPEN} ORDER BY asked_at, id",
+                              (now - self.question_seconds,)).fetchall()
+        return [{"id": r["id"], "run_id": r["run_id"], "step": r["step_number"], "host": r["host"],
+                 "port": r["port"],
+                 "seconds_left": round(r["asked_at"] + self.question_seconds - now)} for r in rows]
+
+    def answer(self, request_id, decision):
+        """Answer a website request, with "once", "run" or "block"."""
+        if decision not in ("once", "run", "block"):
+            raise Invalid('decision must be "once", "run" or "block"')
+        now = time.time()
+        with self.store.tx() as db:
+            if not db.execute("SELECT 1 FROM network_requests WHERE id = ?",
+                              (request_id,)).fetchone():
+                raise NotFound("no such request")
+            if not db.execute(f"SELECT 1{self._OPEN} AND id = ?",
+                              (now - self.question_seconds, request_id)).fetchone():
+                raise Conflict("this request was already answered, or has ended")
+            db.execute("UPDATE network_requests SET decision = ?, decided_at = ? WHERE id = ?",
+                       (decision, now, request_id))
+
+    @staticmethod
+    def _websites(db, run_id, number=None):
+        """Step number -> the websites it asked for."""
+        found = {}
+        for r in db.execute("SELECT * FROM network_requests WHERE run_id = ?"
+                            " AND (? IS NULL OR step_number = ?) ORDER BY asked_at, id",
+                            (run_id, number, number)):
+            found.setdefault(r["step_number"], []).append(
+                {"host": r["host"], "port": r["port"], "decision": r["decision"]})
+        return found
+
     # -- comparing ---------------------------------------------------------
 
     @staticmethod
@@ -999,7 +1182,7 @@ class Recorder:
               " LEFT JOIN snapshots ON snapshots.id = snapshot_id WHERE steps.run_id = ?")
 
     @staticmethod
-    def _step_dict(row):
+    def _step_dict(row, websites):
         return {
             "number": row["number"], "kind": row["kind"], "status": row["status"],
             "title": row["title"], "command": row["command"] and json.loads(row["command"]),
@@ -1010,7 +1193,7 @@ class Recorder:
             "snapshot_complete": bool(row["complete"]),
             "changes": row["changes"] and json.loads(row["changes"]),
             "file_count": row["file_count"],
-            "websites": [],  # filled in by the network gate, stage 4
+            "websites": websites.get(row["number"], []),
         }
 
     def steps(self, run_id, after=-1) -> dict:
@@ -1019,8 +1202,9 @@ class Recorder:
         with self.store.db() as db:
             rows = db.execute(f"{self._STEPS} AND number > ? ORDER BY number",
                               (run_id, after)).fetchall()
+            websites = self._websites(db, run_id)
         return {"run": {k: run[k] for k in ("id", "name", "running_step")},
-                "steps": [self._step_dict(r) for r in rows]}
+                "steps": [self._step_dict(r, websites) for r in rows]}
 
     def _step_row(self, db, run_id, number):
         _number("step", number, 0, 2**31)
@@ -1034,6 +1218,7 @@ class Recorder:
         self._settle(run_id)
         with self.store.db() as db:
             row = self._step_row(db, run_id, number)
+            websites = self._websites(db, run_id, number)
             entries = self.store.manifest(db, row["snapshot_id"]) if row["snapshot_id"] else {}
             base = self._last_complete(db, run_id, before=number)
             before = self.store.manifest(db, base["snapshot_id"]) if base else entries
@@ -1041,7 +1226,7 @@ class Recorder:
         if row["snapshot_id"]:
             _, diffs = self.diff(before, entries, partial=not row["complete"])
         return {
-            **self._step_dict(row),
+            **self._step_dict(row, websites),
             **{k: self.store.get(row[f"{k}_hash"]).decode(errors="replace")
                if row[f"{k}_hash"] else "" for k in ("stdout", "stderr")},
             "truncated": bool(row["truncated"]),

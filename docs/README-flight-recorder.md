@@ -6,8 +6,7 @@ agentbox runs an agent's commands in a locked-down Docker sandbox on your own
 computer. The flight recorder adds a timeline of the run, undo to any earlier
 step, and a pause before the agent uses a new website.
 
-> **Status: in progress.** The sandbox, recording, undo and the timeline page work. The
-> network gate, which asks before a new website, is not built yet.
+> **Status: in progress.** Everything below works. It has not been published yet.
 
 | Part | Status |
 | --- | --- |
@@ -15,9 +14,9 @@ step, and a pause before the agent uses a new website.
 | Record commands, output and file changes | Works |
 | Undo to an earlier step | Works |
 | Timeline page | Works |
-| Ask before reaching a new website | Mockup only, stage 4 |
+| Ask before reaching a new website | Works |
 
-## What it will do
+## What it does
 
 **Show every step.** Each command appears on a timeline with its output, the
 lines it added or removed, and any website it used.
@@ -36,10 +35,11 @@ Undo is saved as a new step, so nothing is erased and you can undo an undo.
 
 ## An example run
 
-This is the story the mockup tells:
+This is the story that `examples/demo_agent.py` tells:
 
 1. An agent is adding currency conversion to a sales report.
 2. It tries to download exchange rates. The run pauses until you allow the website.
+   If you block it, the agent uses a fixed rate.
 3. While cleaning up, it deletes the project's code, and its next command fails.
 4. You go back to the step before. All three deleted files return.
 
@@ -62,7 +62,7 @@ agentbox log
 agentbox undo RUN --to 0   # restore the starting files
 ```
 
-## How it will work
+## How it works
 
 ```mermaid
 flowchart LR
@@ -82,7 +82,7 @@ flowchart LR
   processes.
 - **Network gate:** the sandbox's only way out, using an internal Docker network.
 
-The plan is to use only Python's standard library, with no extra packages.
+It uses only Python's standard library, with no extra packages.
 
 ## Limits
 
@@ -99,7 +99,7 @@ The plan is to use only Python's standard library, with no extra packages.
 - [x] Record commands and file changes
 - [x] Undo to any step
 - [x] Timeline page
-- [ ] Network gate with approvals
+- [x] Network gate with approvals
 - [ ] Automated tests on GitHub, and a demo video
 
 ## Similar projects

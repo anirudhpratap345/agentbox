@@ -20,7 +20,8 @@ from .manager import Conflict, Invalid, Manager, NotFound, SandboxError
 
 _ROUTE = re.compile(r"/sandboxes(?:/([^/]+)(?:/(exec|files|pause|resume))?)?")
 _RUN_ROUTE = re.compile(r"/runs(?:/([^/]+)(?:/(exec|files|steps|undo|diff)(?:/([0-9]{1,9})(?:/(files))?)?)?)?")
-_START = {"name", "image", "memory_mb", "cpus", "pids", "ttl"}
+_APPROVAL = re.compile(r"/approvals(?:/([0-9a-f]+))?")
+_START = {"name", "network", "image", "memory_mb", "cpus", "pids", "ttl"}
 _STEP = {"command", "timeout", "title"}
 _PAGE = Path(__file__).with_name("timeline.html")
 # The page shows text from the sandbox, so even a bug in it must not be able to
@@ -153,6 +154,8 @@ class Handler(BaseHTTPRequestHandler):
             raise _HTTPError(401, "missing or wrong token")
         if run:
             return self._run_route(url, *run.groups())
+        if self.server.recorder and (match := _APPROVAL.fullmatch(url.path)):
+            return self._approval_route(match[1])
         match = _ROUTE.fullmatch(url.path)
         if not match:
             raise _HTTPError(404, "no such route")
@@ -189,6 +192,16 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     manager.write_file(sandbox_id, path, self._body())
                     self._send(204)
+            case _:
+                raise _HTTPError(405, "method not allowed")
+
+    def _approval_route(self, request_id):
+        match (self.command, bool(request_id)):
+            case ("GET", False):
+                self._send(200, self.server.recorder.approvals())
+            case ("POST", True):
+                self.server.recorder.answer(request_id, self._json({"decision"}).get("decision"))
+                self._send(204)
             case _:
                 raise _HTTPError(405, "method not allowed")
 

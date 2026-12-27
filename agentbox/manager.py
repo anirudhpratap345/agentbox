@@ -14,6 +14,7 @@ import threading
 import time
 from dataclasses import asdict, dataclass
 from datetime import datetime
+from pathlib import Path
 
 LABEL = "agentbox.managed"
 WORKDIR = "/workspace"
@@ -22,6 +23,12 @@ WORKDIR = "/workspace"
 # never takes the sandbox down.
 USER = "1000:1000"
 KEEPER = "65534:65534"
+
+# What every container of ours runs with.
+HARDENING = ("--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+             "--log-driver", "none")
+GATE_IMAGE = "python:3.12-slim"
+NETWORK_LABEL = "agentbox.network"
 
 _ID = re.compile(r"[0-9a-f]{12}")
 _IMAGE = re.compile(r"[a-z0-9][A-Za-z0-9._/:@-]*")
@@ -128,6 +135,29 @@ def _feed(pipe, data):
         pass  # the command exited without reading its input
 
 
+def _feed_line(pipe, message):
+    """Send one JSON line. A gate that has gone shows up when its output ends."""
+    try:
+        pipe.write(json.dumps(message).encode() + b"\n")
+        pipe.flush()
+    except (OSError, ValueError):
+        pass
+
+
+def _wait(proc, timeout, paused):
+    """Like proc.wait(timeout), but time that passes while paused() is not counted."""
+    if paused is None:
+        return proc.wait(timeout)
+    while timeout > 0:
+        began, held = time.monotonic(), paused()
+        try:
+            return proc.wait(min(timeout, 0.2))
+        except subprocess.TimeoutExpired:
+            if not held:
+                timeout -= time.monotonic() - began
+    raise subprocess.TimeoutExpired(proc.args, timeout)
+
+
 class Manager:
     def __init__(self, policy: Policy | None = None, runtime: str | None = None):
         self.policy = policy or Policy()
@@ -197,7 +227,9 @@ class Manager:
     # -- lifecycle ---------------------------------------------------------
 
     def create(self, image="python:3.12-slim", *, memory_mb=512, cpus=1.0,
-               pids=128, ttl=3600, network=False) -> Sandbox:
+               pids=128, ttl=3600, network=False, gated=False) -> Sandbox:
+        """Start a sandbox. A `gated` one gets a network whose only other member
+        can be a gate, from start_gate(). Until then it leads nowhere."""
         p = self.policy
         if not isinstance(image, str) or not _IMAGE.fullmatch(image):
             raise Invalid("invalid image name")
@@ -222,14 +254,12 @@ class Manager:
             "--label", f"{LABEL}=1",
             "--label", f"agentbox.ttl={ttl}",
             "--user", KEEPER, "--workdir", WORKDIR,
-            "--read-only",
+            *HARDENING,
             "--tmpfs", f"{WORKDIR}:rw,exec,nosuid,nodev,size={half}m,uid=1000,gid=1000,mode=0755",
             "--tmpfs", f"/tmp:rw,exec,nosuid,nodev,size={half}m,mode=1777",
-            "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
-            "--network", "bridge" if network else "none",
+            "--network", self._network(sandbox_id) if gated else "bridge" if network else "none",
             "--memory", f"{memory_mb}m", "--memory-swap", f"{memory_mb}m",
             "--cpus", str(cpus), "--pids-limit", str(pids),
-            "--log-driver", "none",
         ]
         if self.runtime:
             args += ["--runtime", self.runtime]
@@ -240,9 +270,11 @@ class Manager:
             if len(self.list()) >= p.max_sandboxes:
                 raise Conflict(f"limit of {p.max_sandboxes} sandboxes reached")
             try:
+                if gated:
+                    self._create_network(sandbox_id)
                 self._docker(*args, timeout=600)  # may have to pull the image
             except SandboxError:
-                self._docker("rm", "--force", self._name(sandbox_id), check=False)
+                self._remove(sandbox_id)
                 raise
         return self.get(sandbox_id)
 
@@ -250,8 +282,9 @@ class Manager:
         """Live sandboxes, oldest first. Expired ones are removed on the way."""
         names = self._docker(
             "ps", "--all", "--quiet", "--filter", f"label={LABEL}=1").stdout.split()
-        live = []
-        for sandbox in self._inspect(names):
+        live, found = [], self._inspect(names)
+        self._remove_old_networks({s.id for s in found})
+        for sandbox in found:
             if sandbox.expires_at <= time.time():
                 self._remove(sandbox.id)
             else:
@@ -268,10 +301,13 @@ class Manager:
         return found[0]
 
     def _remove(self, sandbox_id):
-        result = self._docker("rm", "--force", self._name(sandbox_id), check=False)
-        message = result.stderr.lower()
-        if result.returncode and "no such" not in message and "already in progress" not in message:
-            raise SandboxError(result.stderr.strip())
+        result = self._docker("rm", "--force", self._name(sandbox_id),
+                              self._gate(sandbox_id), check=False)
+        for line in result.stderr.splitlines() if result.returncode else ():
+            if "no such" not in line.lower() and "already in progress" not in line.lower():
+                raise SandboxError(line.strip())
+        # Most sandboxes have none. If this fails, list() tries again later.
+        self._docker("network", "rm", self._network(sandbox_id), check=False)
 
     def delete(self, sandbox_id):
         self.get(sandbox_id)
@@ -292,17 +328,97 @@ class Manager:
         if sandbox.state != state:
             raise Conflict(f"sandbox is {sandbox.state}, not {state}")
 
+    # -- the network gate --------------------------------------------------
+
+    def _gate(self, sandbox_id):
+        return self._name(sandbox_id) + "-gate"
+
+    def _network(self, sandbox_id):
+        return self._name(sandbox_id) + "-net"
+
+    def gate_problem(self) -> str | None:
+        """Why this Docker can't isolate a gated sandbox, or None if it can."""
+        version = self._docker("version", "--format", "{{.Server.Version}}").stdout.strip()
+        # Older versions ignore or refuse the "isolated" mode. On their internal
+        # networks, a sandbox can still reach services on the host.
+        if int(re.match(r"\d*", version)[0] or 0) < 28:
+            return f"asking about websites needs Docker 28 or newer, and this is {version}"
+        return None
+
+    def _create_network(self, sandbox_id):
+        self._docker(
+            "network", "create", "--internal",
+            "--opt", "com.docker.network.bridge.gateway_mode_ipv4=isolated",
+            "--label", f"{NETWORK_LABEL}={sandbox_id}",
+            "--label", f"agentbox.created={int(time.time())}", self._network(sandbox_id))
+
+    def _remove_old_networks(self, used):
+        # A container that reaches its TTL removes itself, but not its network.
+        # A new network has no container yet, so leave those alone.
+        listed = self._docker(
+            "network", "ls", "--filter", f"label={NETWORK_LABEL}", "--format",
+            f'{{{{.Label "{NETWORK_LABEL}"}}}} {{{{.Label "agentbox.created"}}}}').stdout
+        for line in listed.splitlines():
+            sandbox_id, _, created = line.partition(" ")
+            if sandbox_id not in used and time.time() - int(created or 0) > 900:
+                self._docker("rm", "--force", self._gate(sandbox_id), check=False)
+                self._docker("network", "rm", self._network(sandbox_id), check=False)
+
+    def pull_gate(self):
+        if self._docker("image", "inspect", GATE_IMAGE, check=False).returncode:
+            self._docker("pull", GATE_IMAGE, timeout=600)
+
+    def start_gate(self, sandbox_id) -> subprocess.Popen:
+        """Start the gate beside a gated sandbox, with pipes to talk to it.
+
+        It exits when its stdin closes, so it can't outlive this process.
+        """
+        self._docker("rm", "--force", self._gate(sandbox_id), check=False)
+        args = ["docker", "run", "--interactive", "--rm", "--init",
+                "--name", self._gate(sandbox_id), "--user", KEEPER, *HARDENING,
+                "--network", f"name={self._network(sandbox_id)},alias=gate",
+                "--network", "name=bridge",
+                "--memory", "256m", "--memory-swap", "256m", "--cpus", "1",
+                "--pids-limit", "128"]
+        if self.runtime:
+            args += ["--runtime", self.runtime]
+        # The program goes in through stdin. Mounting it would depend on which
+        # of the host's folders Docker is allowed to share.
+        load = "import json, sys; exec(compile(json.loads(sys.stdin.readline()), 'gateway.py', 'exec'))"
+        proc = subprocess.Popen([*args, GATE_IMAGE, "python", "-I", "-u", "-c", load],
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE)
+        source = Path(__file__).with_name("gateway.py").read_text("utf-8")
+        _feed_line(proc.stdin, source)
+        return proc
+
+    def stop_gate(self, sandbox_id, proc) -> int:
+        """Stop the gate. The result is not 0 if it had already died by itself."""
+        try:
+            proc.stdin.close()
+        except OSError:
+            pass  # it has already gone
+        try:
+            return proc.wait(5)
+        except subprocess.TimeoutExpired:
+            self._docker("rm", "--force", self._gate(sandbox_id), check=False)
+            proc.kill()
+            proc.wait()
+            return 0
+
     # -- running things ----------------------------------------------------
 
-    def exec(self, sandbox_id, command, *, stdin=b"", env=None, timeout=30) -> ExecResult:
+    def exec(self, sandbox_id, command, *, stdin=b"", env=None, timeout=30,
+             paused=None) -> ExecResult:
         """Run a command. A string goes through `sh -c`; a list runs directly.
 
         On timeout, every process agent code has started in the sandbox is
-        killed, including ones from other commands.
+        killed, including ones from other commands. The timeout stands still
+        while `paused()` is true.
         """
         _number("timeout", timeout, 0.1, self.policy.max_exec_timeout, integer=False)
         return self._exec(sandbox_id, command, stdin, env, timeout,
-                          self.policy.max_output_bytes)
+                          self.policy.max_output_bytes, paused)
 
     @staticmethod
     def _argv(command):
@@ -317,7 +433,7 @@ class Manager:
             raise Invalid("command is not valid Unicode text") from None
         return command
 
-    def _exec(self, sandbox_id, command, stdin, env, timeout, limit):
+    def _exec(self, sandbox_id, command, stdin, env, timeout, limit, paused=None):
         command = self._argv(command)
         args = ["docker", "exec", "--interactive", "--user", USER,
                 "--workdir", WORKDIR, "--env", f"HOME={WORKDIR}"]
@@ -341,7 +457,7 @@ class Manager:
         threading.Thread(target=_feed, args=(proc.stdin, stdin), daemon=True).start()
         timed_out = reset = False
         try:
-            proc.wait(timeout)
+            _wait(proc, timeout, paused)
         except subprocess.TimeoutExpired:
             timed_out = True
         finally:

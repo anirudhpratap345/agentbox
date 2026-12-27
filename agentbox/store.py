@@ -18,7 +18,7 @@ from pathlib import Path
 from .manager import Conflict, SandboxError
 
 CHUNK = 1 << 20
-VERSION = 1
+VERSION = 2
 _HASH = re.compile(r"[0-9a-f]{64}")
 
 # Paths are BLOBs: a Linux file name is any bytes, not always valid UTF-8.
@@ -82,6 +82,21 @@ CREATE TABLE steps (
     PRIMARY KEY (run_id, number)
 );
 """
+# Version 2. `decision` is once, run, block, timeout or ended, and null while
+# the question is open.
+SCHEMA_2 = """
+CREATE TABLE network_requests (
+    id TEXT PRIMARY KEY,
+    run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+    step_number INTEGER NOT NULL,
+    host TEXT NOT NULL,
+    port INTEGER NOT NULL,
+    asked_at REAL NOT NULL,
+    decision TEXT,
+    decided_at REAL
+);
+CREATE INDEX network_requests_run ON network_requests (run_id, step_number);
+"""
 
 
 class StoreError(SandboxError):
@@ -130,12 +145,12 @@ class Store:
                 db.execute("PRAGMA journal_mode = WAL")
         with self.tx() as db:
             version = self._version(db)
-            if version == 0:
-                for statement in SCHEMA.split(";"):
+            if version > VERSION:
+                raise StoreError(f"{self.path} is from a newer agentbox")
+            for schema in (SCHEMA, SCHEMA_2)[version:]:
+                for statement in schema.split(";"):
                     db.execute(statement)
-                db.execute(f"PRAGMA user_version = {VERSION}")
-            elif version != VERSION:
-                raise StoreError(f"{self.path} has schema version {version}, not {VERSION}")
+            db.execute(f"PRAGMA user_version = {VERSION}")
 
     @staticmethod
     def _version(db):

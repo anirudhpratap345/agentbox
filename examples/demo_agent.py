@@ -1,7 +1,8 @@
 """A scripted agent for trying the timeline page. It needs no AI model or API key.
 
 It adds currency conversion to a small sales report, then deletes the code by
-mistake. Start `agentbox serve`, open the link it prints, and run:
+mistake. On the way, it asks to download today's rates from the European Central
+Bank, and waits until you allow or block that. Start `agentbox serve`, open the link it prints, and run:
 
     python examples/demo_agent.py
 
@@ -16,7 +17,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-from agentbox import Recorder
+from agentbox import Invalid, Recorder
 
 SALES = """date,item,amount
 2026-12-01,Notebook,12.50
@@ -35,14 +36,17 @@ def test_total():
     out = check_output(["python", "src/report.py", "sales.csv"])
     assert b"200.00 USD" in out
 """
-FETCH = """import urllib.request
+FETCH = """import json, re, urllib.request
 
-url = "https://rates.example.com/latest.json"
-urllib.request.urlretrieve(url, "rates.json")
+url = "https://www.ecb.europa.eu/stats/eurofxref/eurofxref-daily.xml"
+page = urllib.request.urlopen(url).read().decode()
+usd = float(re.search("currency='USD' rate='([0-9.]+)'", page)[1])
+json.dump({"base": "USD", "EUR": round(1 / usd, 4)}, open("rates.json", "w"))
 print("Saved rates.json")
 """
-CONVERT = r"""echo '{"base": "USD", "EUR": 0.90}' > rates.json
-cat > src/report.py <<'END'
+FIXED = """echo '{"base": "USD", "EUR": 0.90}' > rates.json
+"""
+CONVERT = r"""cat > src/report.py <<'END'
 import csv, json, sys
 
 rates = json.load(open("rates.json"))
@@ -62,8 +66,8 @@ STORY = [
      """sed -i 's/"total"/"amount"/' src/report.py && python src/report.py sales.csv"""),
     ("tests/test_report.py", TEST, None),
     ("src/fetch_rates.py", FETCH, None),
-    ("Download exchange rates", "python src/fetch_rates.py"),  # fails: no network
-    ("Use a fixed rate instead", CONVERT),
+    ("Download exchange rates", "python src/fetch_rates.py"),  # asks the owner
+    ("Convert the total to euros", CONVERT),
     ("Clean up temporary files", ["rm", "-r", "src", "tests"]),  # the mistake
     ("Run the report again", "python src/report.py sales.csv"),
 ]
@@ -73,7 +77,12 @@ def start_run():
     """The owner's part: start a run and give the agent its own token."""
     with tempfile.TemporaryDirectory() as folder:
         Path(folder, "sales.csv").write_bytes(SALES.encode())
-        run = Recorder().start("Add currency conversion to the sales report", folder)
+        name = "Add currency conversion to the sales report"
+        try:
+            run = Recorder().start(name, folder, network="ask")
+        except Invalid as e:  # an old Docker
+            print(f"{e}. Starting without any network instead.")
+            run = Recorder().start(name, folder)
     return run["id"], run["agent_token"]
 
 
@@ -107,14 +116,22 @@ def main():
     run, token = start_run()
     print(f"run {run}")
     agent = Agent(args.server, run, token)
+    downloaded = True
     for action in STORY:
         time.sleep(args.pause)
+        if action[1] == CONVERT and not downloaded:
+            action = ("Use a fixed rate instead", FIXED + CONVERT)
+        if action[0] == "Download exchange rates":
+            print("asking for a website; answer on the timeline page")
         try:
-            step = agent.act(*action)["step"]
+            done = agent.act(*action)
+            step = done["step"]
         except urllib.error.HTTPError as e:
             hint = " (does the server use the same AGENTBOX_DATA?)" if e.code == 401 else ""
             sys.exit(f"the server refused: {e.read().decode(errors='replace')}{hint}")
         print(f"step {step}: {action[0]}")
+        if action[0] == "Download exchange rates":
+            downloaded = done["exit_code"] == 0
     print("The agent deleted its own code. Go back to step 8 on the timeline page.")
 
 

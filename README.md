@@ -45,7 +45,8 @@ python examples/demo_agent.py    # in another terminal: a scripted agent to watc
 
 The page shows each step with its output and file differences, updates by itself,
 and can undo to an earlier step. The demo agent deletes its own code, so that you
-can get it back. It needs no AI model or API key.
+can get it back. On the way it asks to download today's exchange rates, and waits
+until you allow or block that. It needs no AI model or API key.
 
 The link holds the owner token, so don't share it. The page keeps it in that
 browser tab only.
@@ -79,10 +80,37 @@ agentbox forget RUN                                        # delete the run for 
   can't stay up between steps.
 - Only `/workspace` is saved, up to 512 MB and 50,000 entries. If some files can't
   be read, the step says so.
-- Recorded runs have no network access.
+- Recorded runs have no network access, unless you start them with `--network ask`.
 - History is kept in `%LOCALAPPDATA%\agentbox` on Windows and
   `~/.local/share/agentbox` elsewhere, or in `AGENTBOX_DATA`. **It is not encrypted,
   and it can contain secrets that the agent printed or saved.**
+
+## Ask before a website
+
+```sh
+agentbox start --network ask     # needs Docker 28 or newer; `agentbox doctor` checks
+```
+
+The first time a command in this run uses a website, it is held, and the timeline
+page asks you. `agentbox serve` has to be running for you to answer there.
+
+| Answer | Means |
+| --- | --- |
+| Allow once | This website, until the command ends |
+| Allow for this run | This website, until the run ends |
+| Block, or no answer in 2 minutes | Refused until the command ends |
+
+- The sandbox sits on a Docker network that leads nowhere. Its only neighbour is
+  the **gate**, a small web proxy in a second container that runs during each
+  command. A program that ignores the proxy settings gets nothing out.
+- The gate asks before it looks a name up, because a lookup already sends the
+  name out. It then refuses names that lead to a private address.
+- If agentbox stops, the gate stops, and so does all traffic.
+- Time spent waiting for you doesn't count towards the command's timeout.
+- Only `https://` on port 443 and `http://` on port 80 work. Raw addresses, other
+  ports, SSH and UDP don't. One command can ask for up to 20 websites.
+- **The gate sees a website's name, not the encrypted data. A website that you
+  allow can be used to leak whatever is in the sandbox.**
 
 ## HTTP API
 
@@ -103,7 +131,7 @@ Recorded runs:
 
 | Request | Who | Does |
 | --- | --- | --- |
-| `POST /runs` | Owner | Start. Optional `name`, `image`, `memory_mb`, `cpus`, `pids`, `ttl` |
+| `POST /runs` | Owner | Start. Optional `name`, `image`, `memory_mb`, `cpus`, `pids`, `ttl`, and `network`: `"none"` or `"ask"` |
 | `GET /runs`, `GET /runs/{id}` | Owner | List, inspect |
 | `POST /runs/{id}/exec` | Agent, owner | Run and record `command`. Optional `timeout`, `title` |
 | `PUT` or `GET /runs/{id}/files?path=` | Agent, owner | Write (recorded) or read a file |
@@ -112,6 +140,8 @@ Recorded runs:
 | `GET /runs/{id}/steps/{n}/files?path=` | Owner | A file as it was after that step |
 | `GET /runs/{id}/diff?from=11&to=8` | Owner | What undoing from step 11 to step 8 would change |
 | `POST /runs/{id}/undo` with `{"to": 8}` | Owner | Undo |
+| `GET /approvals` | Owner | Website requests that wait for an answer |
+| `POST /approvals/{id}` with `{"decision": "once"}` | Owner | Answer: `once`, `run` or `block` |
 
 Starting a run also gives an **agent token** that works only on that run's `exec`
 and `files`. Give the agent this one, never the owner token. It restricts an agent
@@ -140,7 +170,7 @@ address, such as `127.0.0.1:8700`.
 - **Kernel exploits.** Docker's default runtime shares the host kernel. For
   hostile code, install [gVisor](https://gvisor.dev/docs/user_guide/install/) and
   use `agentbox --runtime runsc ...` or `AGENTBOX_RUNTIME=runsc`.
-- **Misuse of the network.** `--network` gives full outbound access, which can
+- **Misuse of the network.** `--network` on `run` or `create` gives full outbound access, which can
   include your LAN, services on the host and cloud metadata endpoints.
 - **Whoever controls agentbox.** It needs Docker access, which amounts to root on
   the host. Never put agentbox or the Docker socket inside a sandbox.
