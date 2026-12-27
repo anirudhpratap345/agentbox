@@ -15,7 +15,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-from .manager import SandboxError
+from .manager import Conflict, SandboxError
 
 CHUNK = 1 << 20
 VERSION = 1
@@ -150,6 +150,7 @@ class Store:
         try:
             db.row_factory = sqlite3.Row
             db.execute("PRAGMA foreign_keys = ON")
+            db.execute("PRAGMA secure_delete = ON")  # forgotten rows are overwritten
             yield db
         finally:
             db.close()
@@ -168,6 +169,47 @@ class Store:
             db.execute("COMMIT")
 
     # -- objects -----------------------------------------------------------
+
+    @contextmanager
+    def _objects_lock(self, begin):
+        # SQLite's own file locks work across processes on every system, and
+        # the system releases them if a process is killed.
+        db = sqlite3.connect(self.root / "objects.lock", timeout=90, isolation_level=None)
+        try:
+            try:
+                db.execute(begin)
+                db.execute("SELECT * FROM sqlite_master").fetchall()
+            except sqlite3.OperationalError:
+                raise Conflict("the saved files are in use; try again") from None
+            yield
+        finally:
+            db.close()
+
+    def saving(self):
+        """Hold this from the first put() until the rows naming the objects are
+        committed. Otherwise sweep() could remove one that put() found already there."""
+        return self._objects_lock("BEGIN")
+
+    def sweeping(self):
+        """Hold this to remove objects. It waits for everyone who is saving."""
+        return self._objects_lock("BEGIN EXCLUSIVE")
+
+    def sweep(self) -> int:
+        """Delete every object that no row names. Returns how many were in use."""
+        with self.db() as db:
+            used = {r[0] for r in db.execute(
+                "SELECT object_hash FROM snapshot_files UNION SELECT stdout_hash FROM steps"
+                " UNION SELECT stderr_hash FROM steps")}
+            db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        left = 0
+        for path in [*self.objects.glob("??/*"), *self.objects.glob("tmp-*")]:
+            if path.name not in used and (_HASH.fullmatch(path.name)
+                                          or path.name.startswith("tmp-")):
+                try:
+                    path.unlink(missing_ok=True)
+                except OSError:  # Windows won't delete a file that is being read
+                    left += 1
+        return left
 
     def _object(self, digest) -> Path:
         if not _HASH.fullmatch(digest):

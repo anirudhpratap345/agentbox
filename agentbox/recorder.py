@@ -11,13 +11,16 @@ import hmac
 import io
 import json
 import os
+import posixpath
 import re
 import secrets
 import stat
 import subprocess
 import tarfile
+import tempfile
 import threading
 import time
+import zipfile
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
@@ -101,6 +104,40 @@ def _tar_info(entry: Entry):
     else:
         info.size = entry.size
     return info
+
+
+def _zip_problem(entry: Entry):
+    """Why an entry would be unsafe to unpack, or None.
+
+    The owner may unpack the zip with any program, and the agent chose the names.
+    """
+    try:
+        (entry.path + (entry.target or "")).encode()
+    except UnicodeEncodeError:
+        return "the name is not valid Unicode text"
+    # Windows reads these as folder separators and drives.
+    if "\\" in entry.path or re.match("[A-Za-z]:", entry.path):
+        return "the name is not safe on Windows"
+    if entry.type == "link":
+        inside = posixpath.normpath(posixpath.join(posixpath.dirname(entry.path), entry.target))
+        if inside.startswith("/") or inside.split("/")[0] == ".." or "\\" in entry.target \
+                or re.match("[A-Za-z]:", entry.target):
+            return "a link to outside the folder"
+    return None
+
+
+def undone(steps: list[dict]) -> set[int]:
+    """The numbers of the steps that later undos took back. Needs every step.
+
+    Walk back from the last step: an undo jumps to its target, and any other
+    step goes to the one before. The steps never visited are undone.
+    """
+    by_number = {s["number"]: s for s in steps}
+    left, at = set(by_number), max(by_number, default=-1)
+    while at >= 0:
+        left.discard(at)
+        at = by_number[at]["target_step"] if by_number[at]["kind"] == "undo" else at - 1
+    return left
 
 
 class _ChunkReader:
@@ -265,18 +302,53 @@ class Recorder:
 
     # -- sandboxes ---------------------------------------------------------
 
-    def _create(self, settings):
+    def _create(self, settings, extra=0):
         # The runtime is part of the run. Without this, a run started under
         # gVisor could quietly resume under plain Docker.
         settings = dict(settings)
         runtime = settings.pop("runtime")
-        return Manager(self.manager.policy, runtime).create(**settings)
+        policy = replace(self.manager.policy,
+                         max_sandboxes=self.manager.policy.max_sandboxes + extra)
+        return Manager(policy, runtime).create(**settings)
+
+    @staticmethod
+    def _generation(db, run_id):
+        return db.execute("SELECT * FROM generations WHERE run_id = ?"
+                          " ORDER BY number DESC LIMIT 1", (run_id,)).fetchone()
+
+    def _new_generation(self, lease, target, kind, changes, note=None, extra=0):
+        """Move the run to a new sandbox that holds the files from step `target`.
+
+        Returns (generation, sandbox id, step). Until the transaction commits,
+        the run still uses its old sandbox, so a failure changes nothing.
+        """
+        began = time.time()
+        with self.store.db() as db:
+            entries = self.store.manifest(db, target["snapshot_id"])
+        box = self._create(lease.settings, extra)
+        try:
+            with self.store.saving():
+                self._restore(box.id, entries)
+            with self._own(lease) as db:
+                self._end_generation(db, lease.run_id, kind)
+                number = self._generation(db, lease.run_id)["number"] + 1
+                self._start_generation(db, lease.run_id, number, box)
+                step, now = self._next_step(db, lease.run_id), time.time()
+                db.execute(
+                    "INSERT INTO steps (run_id, number, kind, status, started_at, ended_at,"
+                    " duration, generation, snapshot_id, target_step, changes, note)"
+                    " VALUES (?, ?, ?, 'ok', ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (lease.run_id, step, kind, began, now, now - began, number,
+                     target["snapshot_id"], target["number"], json.dumps(changes), note))
+        except BaseException:
+            self.manager._remove(box.id)
+            raise
+        return number, box.id, step
 
     def _ready(self, lease) -> tuple[int, str]:
         """The run's current generation and sandbox, rebuilt first if it is gone."""
         with self.store.db() as db:
-            gen = db.execute("SELECT * FROM generations WHERE run_id = ?"
-                             " ORDER BY number DESC LIMIT 1", (lease.run_id,)).fetchone()
+            gen = self._generation(db, lease.run_id)
         reason = gen["end_reason"]
         if gen["status"] == "active":
             try:
@@ -295,26 +367,10 @@ class Recorder:
 
         with self.store.db() as db:
             base = self._last_complete(db, lease.run_id)
-            entries = self.store.manifest(db, base["snapshot_id"])
-        box = self._create(lease.settings)
-        try:
-            self._restore(box.id, entries)
-            with self._own(lease) as db:
-                number = gen["number"] + 1
-                self._start_generation(db, lease.run_id, number, box)
-                now = time.time()
-                db.execute(
-                    "INSERT INTO steps (run_id, number, kind, status, started_at, ended_at,"
-                    " generation, snapshot_id, target_step, changes, note)"
-                    " VALUES (?, ?, ?, 'ok', ?, ?, ?, ?, ?, ?, ?)",
-                    (lease.run_id, self._next_step(db, lease.run_id),
-                     "reset" if reason == "reset" else "resume", now, now, number,
-                     base["snapshot_id"], base["number"], json.dumps(self._no_changes()),
-                     f"{WHY_REBUILT[reason]}. Files restored from step {base['number']}."))
-        except BaseException:
-            self.manager._remove(box.id)
-            raise
-        return number, box.id
+        number, box, _ = self._new_generation(
+            lease, base, "reset" if reason == "reset" else "resume", self._no_changes(),
+            f"{WHY_REBUILT[reason]}. Files restored from step {base['number']}.")
+        return number, box
 
     @staticmethod
     def _start_generation(db, run_id, number, box):
@@ -565,25 +621,26 @@ class Recorder:
             if found:
                 self._send(box.id, ((entry, self._read_host(path) if path else None)
                                     for entry, path in found))
-            entries, skipped, complete, _ = self._snapshot(box.id)
-            if not complete:
-                raise SandboxError(f"could not save the starting files: {skipped[0]['reason']}")
-            now = time.time()
-            # All in one transaction, so a run never exists without its step 0.
-            with self.store.tx() as db:
-                db.execute(
-                    "INSERT INTO runs (id, name, created_at, settings, status, agent_token_hash)"
-                    " VALUES (?, ?, ?, ?, 'active', ?)",
-                    (run_id, name or f"Run {run_id}", began, json.dumps(settings),
-                     hashlib.sha256(token.encode()).hexdigest()))
-                self._start_generation(db, run_id, 1, box)
-                snapshot_id = self.store.save_manifest(db, run_id, entries, True,
-                                                       json.dumps(left_out + skipped))
-                db.execute(
-                    "INSERT INTO steps (run_id, number, kind, status, started_at, ended_at,"
-                    " duration, generation, snapshot_id, changes)"
-                    " VALUES (?, 0, 'start', 'ok', ?, ?, ?, 1, ?, ?)",
-                    (run_id, began, now, now - began, snapshot_id, json.dumps(self._no_changes())))
+            with self.store.saving():
+                entries, skipped, complete, _ = self._snapshot(box.id)
+                if not complete:
+                    raise SandboxError(f"could not save the starting files: {skipped[0]['reason']}")
+                now = time.time()
+                # All in one transaction, so a run never exists without its step 0.
+                with self.store.tx() as db:
+                    db.execute(
+                        "INSERT INTO runs (id, name, created_at, settings, status, agent_token_hash)"
+                        " VALUES (?, ?, ?, ?, 'active', ?)",
+                        (run_id, name or f"Run {run_id}", began, json.dumps(settings),
+                         hashlib.sha256(token.encode()).hexdigest()))
+                    self._start_generation(db, run_id, 1, box)
+                    snapshot_id = self.store.save_manifest(db, run_id, entries, True,
+                                                           json.dumps(left_out + skipped))
+                    db.execute(
+                        "INSERT INTO steps (run_id, number, kind, status, started_at, ended_at,"
+                        " duration, generation, snapshot_id, changes)"
+                        " VALUES (?, 0, 'start', 'ok', ?, ?, ?, 1, ?, ?)",
+                        (run_id, began, now, now - began, snapshot_id, json.dumps(self._no_changes())))
         except BaseException:
             self.manager._remove(box.id)
             raise
@@ -685,44 +742,45 @@ class Recorder:
             result = action(box)
             # A process left behind could change files after its step has ended.
             lost = self.manager._kill_all(box) or result.reset
-            entries, skipped, complete, note = {}, [], False, None
-            if not lost:
-                entries, skipped, complete, lost = self._snapshot(box)
-            end_reason = "reset" if lost else None
-            if not complete:
-                try:
-                    self.manager.get(box)
-                except NotFound:
-                    end_reason = "expired"
-            if end_reason:
-                note = {"reset": "The sandbox was reset before the files could be saved",
-                        "expired": "The sandbox ended before the files could be saved"}[end_reason]
-
-            stdout, stderr = self.store.put(result.stdout), self.store.put(result.stderr)
-            with self.store.db() as db:
-                base = self._last_complete(db, run_id, before=number)
-                before = self.store.manifest(db, base["snapshot_id"])
-            changes = None
-            if not end_reason:
-                changes, _ = self.diff(before, entries, partial=not complete)
-            status = "timed_out" if result.timed_out else "failed" if result.exit_code else "ok"
-            with self._own(lease) as db:
-                snapshot_id = None
-                if complete and not skipped and entries == before and not self._skipped(
-                        db, base["snapshot_id"]):
-                    snapshot_id = base["snapshot_id"]  # nothing changed, so share it
-                elif not end_reason:
-                    snapshot_id = self.store.save_manifest(db, run_id, entries, complete,
-                                                           json.dumps(skipped))
-                db.execute(
-                    "UPDATE steps SET status = ?, exit_code = ?, duration = ?, stdout_hash = ?,"
-                    " stderr_hash = ?, truncated = ?, ended_at = ?, snapshot_id = ?, changes = ?,"
-                    " note = ? WHERE run_id = ? AND number = ?",
-                    (status, result.exit_code, result.duration, stdout, stderr, result.truncated,
-                     time.time(), snapshot_id, changes and json.dumps(changes), note,
-                     run_id, number))
+            with self.store.saving():
+                entries, skipped, complete, note = {}, [], False, None
+                if not lost:
+                    entries, skipped, complete, lost = self._snapshot(box)
+                end_reason = "reset" if lost else None
+                if not complete:
+                    try:
+                        self.manager.get(box)
+                    except NotFound:
+                        end_reason = "expired"
                 if end_reason:
-                    self._end_generation(db, run_id, end_reason)
+                    note = {"reset": "The sandbox was reset before the files could be saved",
+                            "expired": "The sandbox ended before the files could be saved"}[end_reason]
+
+                stdout, stderr = self.store.put(result.stdout), self.store.put(result.stderr)
+                with self.store.db() as db:
+                    base = self._last_complete(db, run_id, before=number)
+                    before = self.store.manifest(db, base["snapshot_id"])
+                changes = None
+                if not end_reason:
+                    changes, _ = self.diff(before, entries, partial=not complete)
+                status = "timed_out" if result.timed_out else "failed" if result.exit_code else "ok"
+                with self._own(lease) as db:
+                    snapshot_id = None
+                    if complete and not skipped and entries == before and not self._skipped(
+                            db, base["snapshot_id"]):
+                        snapshot_id = base["snapshot_id"]  # nothing changed, so share it
+                    elif not end_reason:
+                        snapshot_id = self.store.save_manifest(db, run_id, entries, complete,
+                                                               json.dumps(skipped))
+                    db.execute(
+                        "UPDATE steps SET status = ?, exit_code = ?, duration = ?, stdout_hash = ?,"
+                        " stderr_hash = ?, truncated = ?, ended_at = ?, snapshot_id = ?, changes = ?,"
+                        " note = ? WHERE run_id = ? AND number = ?",
+                        (status, result.exit_code, result.duration, stdout, stderr, result.truncated,
+                         time.time(), snapshot_id, changes and json.dumps(changes), note,
+                         run_id, number))
+                    if end_reason:
+                        self._end_generation(db, run_id, end_reason)
             if end_reason == "reset":
                 self._ready(lease)
         return StepResult(number, status, replace(result, reset=end_reason == "reset"))
@@ -731,6 +789,108 @@ class Recorder:
     def _skipped(db, snapshot_id):
         return json.loads(db.execute("SELECT skipped FROM snapshots WHERE id = ?",
                                      (snapshot_id,)).fetchone()[0])
+
+    # -- undo, export and forget -------------------------------------------
+
+    def _complete_step(self, db, run_id, number):
+        row = self._step_row(db, run_id, number)
+        if not row["complete"]:
+            raise Invalid(f"the files after step {number} were not all saved")
+        return row
+
+    def undo(self, run_id, to) -> dict:
+        """Put the files back to how they were after step `to`, as a new step."""
+        with self._lease(run_id) as lease:
+            with self.store.db() as db:
+                target = self._complete_step(db, run_id, to)
+                old = self._generation(db, run_id)["sandbox_id"]
+                latest = self._last_complete(db, run_id)
+                changes, _ = self.diff(self.store.manifest(db, latest["snapshot_id"]),
+                                       self.store.manifest(db, target["snapshot_id"]))
+            _, _, step = self._new_generation(lease, target, "undo", changes, extra=1)
+            try:
+                self.manager._remove(old)
+            except SandboxError:
+                pass  # the undo is done, and the old sandbox's time limit removes it
+        return self.steps(run_id, step - 1)["steps"][0]
+
+    def compare(self, run_id, start, to) -> dict:
+        """What undoing to step `to` would change, with step `start` as the latest."""
+        self._settle(run_id)
+        with self.store.db() as db:
+            self._step_row(db, run_id, start)
+            # A step without a complete snapshot can't be compared with, so undo
+            # uses the one before it. The preview has to do the same.
+            base = self._last_complete(db, run_id, before=start + 1)
+            target = self._complete_step(db, run_id, to)
+            old = self.store.manifest(db, base["snapshot_id"])
+            new = self.store.manifest(db, target["snapshot_id"])
+        changes, diffs = self.diff(old, new)
+        return {"changes": changes, "diffs": diffs}
+
+    def export(self, run_id, to, step=None) -> dict:
+        """Save the files after a step, by default the latest, as a zip file."""
+        self._settle(run_id)
+        to = Path(to)
+        with self.store.db() as db:
+            if step is None:
+                step = self._last_complete(db, run_id)["number"]
+            row = self._step_row(db, run_id, step)
+            if row["snapshot_id"] is None:
+                raise Invalid(f"the files after step {step} were not saved")
+            entries = self.store.manifest(db, row["snapshot_id"])
+        if to.exists():
+            raise Invalid(f"{to} already exists")
+        skipped, count = json.loads(row["skipped"]), 0
+        when = time.localtime(row["ended_at"])[:6]
+        # Written beside the target and then renamed, so that a damaged object
+        # doesn't leave half a zip file behind.
+        fd, temporary = tempfile.mkstemp(prefix=".agentbox-", suffix=".zip", dir=to.parent)
+        try:
+            with os.fdopen(fd, "wb") as f, zipfile.ZipFile(f, "w", zipfile.ZIP_DEFLATED) as out:
+                for entry in entries.values():
+                    if entry.path == ".":
+                        continue
+                    if reason := _zip_problem(entry):
+                        skipped.append({"path": entry.path, "reason": reason})
+                        continue
+                    folder = entry.type == "dir"
+                    info = zipfile.ZipInfo(entry.path + "/" * folder, when)
+                    kind = {"dir": stat.S_IFDIR, "link": stat.S_IFLNK}.get(entry.type, stat.S_IFREG)
+                    info.create_system = 3  # Unix, so that the modes are used
+                    info.external_attr = (kind | entry.mode & 0o777) << 16 | 0x10 * folder
+                    info.compress_type = zipfile.ZIP_DEFLATED
+                    if folder:
+                        out.writestr(info, b"")
+                        continue
+                    info.file_size = entry.size
+                    chunks = [entry.target.encode()] if entry.type == "link" \
+                        else self.store.chunks(entry.hash)
+                    with out.open(info, "w") as item:
+                        for chunk in chunks:
+                            item.write(chunk)
+                    count += 1
+            os.replace(temporary, to)
+        except BaseException:
+            Path(temporary).unlink(missing_ok=True)
+            raise
+        return {"step": step, "files": count, "skipped": skipped}
+
+    def forget(self, run_id) -> int:
+        """Delete a run, its sandbox and its history, for good.
+
+        Returns how many saved files could not be deleted because they were
+        being read. The next forget tries those again.
+        """
+        with self._lease(run_id) as lease, self.store.sweeping():
+            with self.store.db() as db:
+                boxes = [r[0] for r in db.execute(
+                    "SELECT sandbox_id FROM generations WHERE run_id = ?", (run_id,))]
+            for box in boxes:
+                self.manager._remove(box)
+            with self._own(lease) as db:
+                db.execute("DELETE FROM runs WHERE id = ?", (run_id,))
+            return self.store.sweep()
 
     # -- comparing ---------------------------------------------------------
 

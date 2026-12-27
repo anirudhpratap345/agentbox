@@ -6,14 +6,14 @@ agentbox runs an agent's commands in a locked-down Docker sandbox on your own
 computer. The flight recorder adds a timeline of the run, undo to any earlier
 step, and a pause before the agent uses a new website.
 
-> **Status: in progress.** The sandbox and recording work from the command line and
-> HTTP API. Undo, the timeline page and the network gate are not built yet.
+> **Status: in progress.** The sandbox, recording and undo work from the command line
+> and HTTP API. The timeline page and the network gate are not built yet.
 
 | Part | Status |
 | --- | --- |
 | Docker sandbox, command line and HTTP API | Code written |
 | Record commands, output and file changes | Works |
-| Undo to an earlier step | Planned, stage 2 |
+| Undo to an earlier step | Works |
 | Timeline page | Mockup only, stage 3 |
 | Ask before reaching a new website | Mockup only, stage 4 |
 
@@ -59,9 +59,8 @@ Record a run and list its steps:
 agentbox start             # prints the run's id
 agentbox step RUN -- python -c "open('hello.txt', 'w').write('hi')"
 agentbox log
+agentbox undo RUN --to 0   # restore the starting files
 ```
-
-This one **doesn't work yet:** `agentbox undo RUN --to 8`
 
 ## How it will work
 
@@ -98,7 +97,7 @@ The plan is to use only Python's standard library, with no extra packages.
 ## Roadmap
 
 - [x] Record commands and file changes
-- [ ] Undo to any step
+- [x] Undo to any step
 - [ ] Timeline page
 - [ ] Network gate with approvals
 - [ ] Automated tests on GitHub, and a demo video

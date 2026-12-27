@@ -10,7 +10,7 @@ import time
 from datetime import datetime
 
 from .manager import Manager, Policy, SandboxError
-from .recorder import Recorder
+from .recorder import Recorder, undone
 from .server import Server
 
 DEFAULT_IMAGE = "python:3.12-slim"
@@ -48,6 +48,13 @@ def _parser():
     p.add_argument("run", nargs="?", help="default: the latest run")
     p = sub.add_parser("show", help="show a step's output and file changes")
     p.add_argument("run"), p.add_argument("step", type=int)
+    p = sub.add_parser("undo", help="put a run's files back to how they were after a step")
+    p.add_argument("run"), p.add_argument("--to", type=int, required=True, metavar="STEP")
+    p = sub.add_parser("export", help="save a run's files as a zip")
+    p.add_argument("run"), p.add_argument("--step", type=int, help="default: the latest")
+    p.add_argument("--to", required=True, metavar="FILE.zip")
+    p = sub.add_parser("forget", help="delete a run and its history for good")
+    p.add_argument("run"), p.add_argument("--yes", action="store_true", help="don't ask first")
 
     p = sub.add_parser("run", help="run one command in a throwaway sandbox")
     limits(p), network(p)
@@ -138,7 +145,7 @@ def _describe(step):
     if step["kind"] == "exec":
         return step["title"] or (command if isinstance(command, str) else shlex.join(command))
     return {"start": "Starting files", "write": f"Wrote {command}",
-            "reset": "Sandbox reset", "resume": "New sandbox"}.get(step["kind"], step["kind"])
+            "undo": f"Undo to step {step['target_step']}", "reset": "Sandbox reset", "resume": "New sandbox"}.get(step["kind"], step["kind"])
 
 
 def _changes(step):
@@ -165,8 +172,10 @@ def _log(recorder, run_id):
         run_id = runs[0]["id"]
     data = recorder.steps(run_id)
     print(f"{data['run']['id']}  {_line(data['run']['name'])}")
+    gone = undone(data["steps"])
     for step in data["steps"]:
-        tail = "; ".join(_line(t) for t in (_changes(step), step["note"]) if t)
+        mark = "undone" if step["number"] in gone else None
+        tail = "; ".join(_line(t) for t in (mark, _changes(step), step["note"]) if t)
         print(f"{step['number']:>4}  {_local(step['started_at']):%H:%M:%S}  {step['status']:<11} "
               f"{_line(_describe(step))[:80]}" + (f"  [{tail}]" if tail else ""))
 
@@ -229,7 +238,7 @@ def _run(args):
     if args.cmd in ("run", "create"):
         limits = dict(memory_mb=args.memory, cpus=args.cpus, pids=args.pids,
                       network=args.network)
-    if args.cmd in ("start", "step", "runs", "log", "show"):
+    if args.cmd in ("start", "step", "runs", "log", "show", "undo", "export", "forget"):
         recorder = Recorder(manager)
     match args.cmd:
         case "start":
@@ -256,6 +265,28 @@ def _run(args):
             _log(recorder, args.run)
         case "show":
             _show(recorder, args.run, args.step)
+        case "undo":
+            step = recorder.undo(args.run, args.to)
+            print(f"step {step['number']}: files are back to how they were after step {args.to}"
+                  f" ({_changes(step) or 'no differences'})")
+        case "export":
+            done = recorder.export(args.run, args.to, args.step)
+            for item in done["skipped"]:
+                print(f"left out {_line(item['path'] or 'some files')}: {_line(item['reason'])}",
+                      file=sys.stderr)
+            print(f"saved {done['files']} files from step {done['step']} to {args.to}")
+        case "forget":
+            run = recorder.run(args.run)
+            if not args.yes:
+                print(f"Delete run {run['id']} ({_line(run['name'])}) and its {run['step_count']} "
+                      "steps? This can't be undone. [y/N] ", end="", flush=True)
+                if sys.stdin is None or sys.stdin.readline().strip().lower() not in ("y", "yes"):
+                    print("nothing was deleted")
+                    return 1
+            if left := recorder.forget(args.run):
+                print(f"agentbox: {left} saved files were in use and are still on disk; "
+                      "the next forget removes them", file=sys.stderr)
+            print(f"deleted run {args.run}")
         case "run":
             ttl = max(int(args.timeout) + 60, 60)
             box = manager.create(args.image, ttl=ttl, **limits)

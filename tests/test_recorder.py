@@ -7,10 +7,14 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import zipfile
 
 import pytest
 
-from agentbox import Conflict, Invalid, Manager, NotFound, Recorder, SandboxError, Store
+from agentbox import (
+    Conflict, Invalid, Manager, NotFound, Policy, Recorder, SandboxError, Store,
+)
+from agentbox.recorder import Entry, _zip_problem, undone
 from agentbox.server import Server
 
 
@@ -248,18 +252,21 @@ def test_expired_sandbox_resumes_with_its_files(rec):
     assert all(s["changes"]["deleted"] == 0 for s in steps)
 
 
-def test_a_damaged_object_stops_the_rebuild(rec, run):
+def test_a_damaged_object_stops_the_rebuild(rec, run, monkeypatch):
     rec.write_file(run, "keep", b"important\n")
     with rec.store.db() as db:
         digest = db.execute("SELECT object_hash FROM snapshot_files WHERE path = ?",
                             (b"keep",)).fetchone()[0]
     rec.store._object(digest).write_bytes(b"imp0rtant\n")
     rec.manager._remove(sandbox(rec, run))
-    before = {s.id for s in rec.manager.list()}
+    made, create = [], rec._create
+    monkeypatch.setattr(rec, "_create", lambda *a: made.append(create(*a)) or made[-1])
     with pytest.raises(SandboxError, match="damaged"):
         rec.exec(run, "true")
     assert kinds(rec, run) == [("start", "ok"), ("write", "ok")]
-    assert before >= {s.id for s in rec.manager.list() if s.memory_mb == 128}
+    (box,) = made
+    with pytest.raises(NotFound):
+        rec.manager.get(box.id)
 
 
 # -- sharing a run ---------------------------------------------------------
@@ -333,6 +340,207 @@ def test_killing_agentbox_leaves_the_run_usable(rec, run):
         rec.manager.get(old)
 
 
+# -- undo ------------------------------------------------------------------
+
+def listing(rec, run):
+    with rec.store.db() as db:
+        row = rec._last_complete(db, run)
+        return rec.store.manifest(db, row["snapshot_id"])
+
+
+def test_undo_brings_everything_back(rec, run):
+    rec.write_file(run, "/tmp/odd.py", ODD.encode())
+    rec.exec(run, ["python", "/tmp/odd.py"])
+    before, old = listing(rec, run), sandbox(rec, run)
+    assert rec.exec(run, "chmod -R u+rwx . && find . -mindepth 1 -delete").status == "ok"
+    assert set(listing(rec, run)) == {"."}
+    preview = rec.compare(run, 3, 2)
+    step = rec.undo(run, 2)
+    assert (step["number"], step["kind"], step["target_step"]) == (4, "undo", 2)
+    # Folders aren't counted. The pipe could not be saved.
+    assert step["changes"]["added"] == sum(e.type != "dir" for e in before.values())
+    assert preview["changes"] == step["changes"]
+    with pytest.raises(NotFound):
+        rec.manager.get(old)
+    # Read the new sandbox itself, not the record of it.
+    entries, _, complete, _ = rec._snapshot(sandbox(rec, run))
+    assert complete and entries == before
+
+
+def test_undoing_an_undo(rec, run):
+    for text in "one", "two":
+        rec.write_file(run, "f", text.encode())
+    rec.undo(run, 1)
+    assert rec.read_file(run, "f") == b"one"
+    assert undone(rec.steps(run)["steps"]) == {2}
+    rec.undo(run, 2)
+    assert rec.read_file(run, "f") == b"two"
+    assert undone(rec.steps(run)["steps"]) == {3}
+    log = cli(rec, "log", run).stdout.decode().splitlines()
+    assert "Undo to step 1" in log[4] and "undone" in log[4] and "undone" not in log[3]
+
+
+def test_which_steps_are_undone():
+    def steps(*targets):  # None is an ordinary step
+        return [{"number": i, "kind": "exec" if t is None else "undo", "target_step": t}
+                for i, t in enumerate(targets)]
+
+    assert undone([]) == set()
+    assert undone(steps(None, None, None)) == set()
+    assert undone(steps(None, None, None, None, 1, None)) == {2, 3}
+    assert undone(steps(None, None, None, 1, 0)) == {1, 2, 3}
+    assert undone(steps(None, None, None, 0, 2)) == {3}
+    # A rebuilt sandbox also has a target, but nobody asked to go back.
+    rebuilt = [*steps(None, None, None), {"number": 3, "kind": "resume", "target_step": 1}]
+    assert undone(rebuilt) == set()
+
+
+def test_a_failed_undo_keeps_the_old_sandbox(rec, run, monkeypatch):
+    rec.write_file(run, "f", b"one")
+    rec.write_file(run, "f", b"two")
+    old, history = sandbox(rec, run), kinds(rec, run)
+    made = []
+    create = rec._create
+    monkeypatch.setattr(rec, "_create", lambda *a: made.append(create(*a)) or made[-1])
+
+    def stops_working(*args):
+        raise SandboxError("the disk is full")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(rec, "_send", stops_working)
+        with pytest.raises(SandboxError, match="disk is full"):
+            rec.undo(run, 1)
+    with monkeypatch.context() as patch:  # restored, but not what was saved
+        patch.setattr(rec, "_send", lambda *a: None)
+        with pytest.raises(SandboxError, match="don't match"):
+            rec.undo(run, 1)
+    digest = listing(rec, run)["f"].hash
+    with rec.store.db() as db:
+        first = rec.store.manifest(db, rec._step_row(db, run, 1)["snapshot_id"])["f"].hash
+    assert first != digest
+    rec.store._object(first).write_bytes(b"0ne")
+    with pytest.raises(SandboxError, match="damaged"):
+        rec.undo(run, 1)
+
+    assert sandbox(rec, run) == old and kinds(rec, run) == history
+    for box in made:
+        with pytest.raises(NotFound):
+            rec.manager.get(box.id)
+    assert rec.exec(run, "cat f").result.stdout == b"two"
+
+
+def test_a_damaged_binary_file_stops_the_undo(rec, run):
+    # Too large for a diff, so only the restore reads it.
+    rec.exec(run, "head -c 300000 /dev/urandom > big")
+    rec.exec(run, "rm big")
+    old = sandbox(rec, run)
+    with rec.store.db() as db:
+        digest = rec.store.manifest(db, rec._step_row(db, run, 1)["snapshot_id"])["big"].hash
+    rec.store._object(digest).write_bytes(b"x" * 300000)
+    with pytest.raises(SandboxError, match="damaged"):
+        rec.undo(run, 1)
+    assert sandbox(rec, run) == old and rec.manager.get(old).state == "running"
+
+
+def test_undo_refuses_steps_it_cannot_restore(rec, run):
+    rec.exec(run, "echo 1 > f; chmod 000 f")
+    for bad, error in ((1, Invalid), (9, NotFound), ("0", Invalid), (True, Invalid)):
+        with pytest.raises(error):
+            rec.undo(run, bad)
+    assert len(kinds(rec, run)) == 2
+
+
+def test_undo_may_use_one_sandbox_over_the_limit(rec, run):
+    rec.write_file(run, "f", b"one")
+    full = Recorder(Manager(Policy(max_sandboxes=max(len(rec.manager.list()), 1))), rec.store)
+    with pytest.raises(Conflict, match="limit"):
+        full.start()
+    full.undo(run, 0)
+    assert rec.exec(run, "ls").result.stdout == b""
+
+
+# -- export ----------------------------------------------------------------
+
+def test_export(rec, run, tmp_path):
+    rec.exec(run, r"""mkdir -p src empty; printf 'a\n' > src/a; chmod 755 src/a; ln -s a src/in
+        ln -s /etc/passwd out; ln -s ../../x src/up; echo x > '..\..\evil'; echo x > 'C:evil'
+        echo x > "$(printf 'z\377')" """)
+    rec.exec(run, "rm -r src")
+    to = tmp_path / "out.zip"
+    done = rec.export(run, to, 1)
+    assert (done["step"], done["files"]) == (1, 2)
+    assert {s["path"] for s in done["skipped"]} == {"out", "src/up", "..\\..\\evil", "C:evil",
+                                                    "z\udcff"}
+    with zipfile.ZipFile(to) as z:
+        assert z.testzip() is None
+        assert set(z.namelist()) == {"empty/", "src/", "src/a", "src/in"}
+        assert z.read("src/a") == b"a\n" and z.getinfo("src/a").external_attr >> 16 == 0o100755
+        assert z.read("src/in") == b"a" and z.getinfo("src/in").external_attr >> 16 == 0o120777
+    with pytest.raises(Invalid, match="already exists"):
+        rec.export(run, to)
+    assert rec.export(run, tmp_path / "latest.zip")["step"] == 2
+    assert not list(tmp_path.glob(".agentbox-*"))
+
+
+def test_zip_names():
+    def link(path, target):
+        return _zip_problem(Entry(path, "link", 0o777, target=target))
+
+    assert link("a/b", "../c") is None and link("a", "b/../c") is None
+    for path, target in (("a", ".."), ("a", "/x"), ("a", "b/../../c"), ("a", "C:/x"),
+                         ("a", "..\\x")):
+        assert link(path, target), (path, target)
+
+
+# -- forget ----------------------------------------------------------------
+
+def test_forget_keeps_what_other_runs_use(rec, run):
+    other = rec.start(ttl=120, memory_mb=128)["id"]
+    for r in run, other:
+        rec.exec(r, "echo shared > a; echo same output")
+    rec.exec(run, "echo private > b; echo private output")
+    (rec.store.objects / "tmp-left-by-a-crash").write_bytes(b"x")
+    box = sandbox(rec, run)
+    assert rec.forget(run) == 0
+    with pytest.raises(NotFound):
+        rec.run(run)
+    with pytest.raises(NotFound):
+        rec.manager.get(box)
+    kept = [p for p in rec.store.objects.rglob("*") if p.is_file()]
+    assert sorted(p.read_bytes() for p in kept) == [b"", b"same output\n", b"shared\n"]
+    assert b"private" not in b"".join(p.read_bytes() for p in rec.store.root.glob("agentbox.db*"))
+    assert rec.step(other, 1)["stdout"] == "same output\n"
+    rec.undo(other, 1)
+    assert rec.read_file(other, "a") == b"shared\n"
+
+
+def test_forget_waits_for_a_step_that_is_being_saved(rec, run):
+    order = []
+
+    def forget():
+        rec.forget(run)
+        order.append("forgotten")
+
+    with rec.store.saving():
+        thread = threading.Thread(target=forget)
+        thread.start()
+        time.sleep(1.5)
+        rec.store.put(b"new")
+        assert rec.run(run)["step_count"] == 1
+        order.append("saved")
+    thread.join()
+    assert order == ["saved", "forgotten"]
+
+
+def test_forget_asks_first(rec, run):
+    refused = cli(rec, "forget", run, input=b"\n")
+    assert refused.returncode == 1 and b"can't be undone" in refused.stdout
+    assert cli(rec, "forget", run, stdin=subprocess.DEVNULL).returncode == 1
+    assert rec.run(run)["step_count"] == 1
+    assert cli(rec, "forget", run, input=b"y\n").returncode == 0
+    assert rec.runs() == []
+
+
 # -- starting from a folder ------------------------------------------------
 
 def test_start_from_a_folder(rec, tmp_path):
@@ -363,7 +571,6 @@ def test_start_from_a_folder(rec, tmp_path):
 # -- diffs of hostile files ------------------------------------------------
 
 def test_a_file_built_to_be_slow_to_compare_is_given_up_on(rec):
-    from agentbox.recorder import Entry
     lines = [f"{i % 110}\n" for i in range(30_000)]
     old = "".join(lines).encode()
     new = "".join(reversed(lines)).encode()
@@ -437,7 +644,8 @@ def test_http_runs_and_agent_token(rec, call):
             ("GET", f"{url}/steps/1"), ("GET", f"{url}/steps/1/files?path=a"),
             ("GET", "/sandboxes"), ("POST", f"/sandboxes/{sandbox(rec, mine['id'])}/exec"),
             ("POST", f"/runs/{other['id']}/exec"), ("GET", f"/runs/{other['id']}/files?path=a"),
-            ("POST", "/runs/nope/exec")):
+            ("POST", "/runs/nope/exec"), ("POST", f"{url}/undo"),
+            ("GET", f"{url}/diff?from=1&to=0")):
         body = {"command": "true"} if method == "POST" else None
         assert call(method, path, body, agent)[0] == 401, path
     assert call("POST", f"{url}/exec", {"command": "true"}, "")[0] == 401
@@ -457,6 +665,13 @@ def test_http_runs_and_agent_token(rec, call):
     call("POST", f"{url}/exec", {"command": "printf x > \"$(printf 'z\\377')\""}, agent)
     assert call("GET", f"{url}/steps/3")[1]["diffs"][0]["path"] == "z\udcff"
     assert call("GET", f"{url}/steps/3/files?path=z%ff") == (200, b"x")
+
+    diff = call("GET", f"{url}/diff?from=3&to=1")[1]
+    assert diff["changes"]["deleted"] == 1 and diff["diffs"][0]["change"] == "deleted"
+    status, step = call("POST", f"{url}/undo", {"to": 1})
+    assert (status, step["number"], step["changes"]) == (200, 4, diff["changes"])
+    assert call("POST", f"{url}/undo", {"to": 99})[0] == 404
+    assert call("POST", f"{url}/undo", {})[0] == call("GET", f"{url}/diff?from=1")[0] == 400
 
     assert call("GET", f"{url}/steps/9")[0] == 404
     assert call("GET", f"{url}/steps?after=x")[0] == 400

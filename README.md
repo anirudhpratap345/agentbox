@@ -47,8 +47,18 @@ agentbox step RUN --title "Run the tests" -- python -m pytest
 agentbox log                                               # steps of the latest run
 agentbox show RUN 1                                        # output and differences
 agentbox runs
+agentbox undo RUN --to 1                                   # put the files back
+agentbox export RUN --to files.zip                         # save the latest files
+agentbox forget RUN                                        # delete the run for good
 ```
 
+- Undo is a new step, so nothing is erased and an undo can be undone. It fills a
+  new sandbox and checks it before removing the old one. If anything fails, the
+  run carries on as it was.
+- Undo restores the files in `/workspace`. It can't restore `/tmp` or running
+  programs, or a step whose files were not all saved.
+- `export` leaves out links that lead outside the folder and names that are unsafe
+  on Windows, and lists them. It never replaces an existing file.
 - `--from` copies a folder in. It skips `.git` and links that lead outside.
 - One command runs at a time in a run. A second one is refused as busy.
 - Processes left running are stopped after each command, so a development server
@@ -86,6 +96,8 @@ Recorded runs:
 | `GET /runs/{id}/steps?after=N` | Owner | Steps after step N |
 | `GET /runs/{id}/steps/{n}` | Owner | Output, files and differences |
 | `GET /runs/{id}/steps/{n}/files?path=` | Owner | A file as it was after that step |
+| `GET /runs/{id}/diff?from=11&to=8` | Owner | What undoing from step 11 to step 8 would change |
+| `POST /runs/{id}/undo` with `{"to": 8}` | Owner | Undo |
 
 Starting a run also gives an **agent token** that works only on that run's `exec`
 and `files`. Give the agent this one, never the owner token. It restricts an agent

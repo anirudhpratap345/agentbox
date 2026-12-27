@@ -16,7 +16,7 @@ from urllib.parse import parse_qs, urlsplit
 from .manager import Conflict, Invalid, Manager, NotFound, SandboxError
 
 _ROUTE = re.compile(r"/sandboxes(?:/([^/]+)(?:/(exec|files|pause|resume))?)?")
-_RUN_ROUTE = re.compile(r"/runs(?:/([^/]+)(?:/(exec|files|steps)(?:/([0-9]{1,9})(?:/(files))?)?)?)?")
+_RUN_ROUTE = re.compile(r"/runs(?:/([^/]+)(?:/(exec|files|steps|undo|diff)(?:/([0-9]{1,9})(?:/(files))?)?)?)?")
 _START = {"name", "image", "memory_mb", "cpus", "pids", "ttl"}
 _STEP = {"command", "timeout", "title"}
 _CREATE = {"image", "memory_mb", "cpus", "pids", "ttl", "network"}
@@ -146,6 +146,13 @@ class Handler(BaseHTTPRequestHandler):
         # File names from a sandbox may not be valid UTF-8.
         query = parse_qs(url.query, errors="surrogateescape")
         path = query.get("path", [""])[0]
+
+        def number(name, default=""):
+            try:
+                return int(query.get(name, [default])[0])
+            except ValueError:
+                raise _HTTPError(400, f"{name} must be a step number") from None
+
         if step is not None:
             if action != "steps":
                 raise _HTTPError(404, "no such route")
@@ -168,11 +175,14 @@ class Handler(BaseHTTPRequestHandler):
             case ("PUT", True, "files"):
                 self._send(200, {"step": recorder.write_file(run_id, path, self._body())})
             case ("GET", True, "steps"):
-                try:
-                    after = int(query.get("after", ["-1"])[0])
-                except ValueError:
-                    raise _HTTPError(400, "after must be a step number") from None
-                self._send(200, recorder.steps(run_id, after))
+                self._send(200, recorder.steps(run_id, number("after", "-1")))
+            case ("GET", True, "diff"):
+                self._send(200, recorder.compare(run_id, number("from"), number("to")))
+            case ("POST", True, "undo"):
+                data = self._json({"to"})
+                if "to" not in data:
+                    raise _HTTPError(400, "to is required")
+                self._send(200, recorder.undo(run_id, data["to"]))
             case ("GET", True, "step"):
                 self._send(200, recorder.step(run_id, step))
             case ("GET", True, "step files"):
