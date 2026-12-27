@@ -151,6 +151,14 @@ def test_expires_without_any_agentbox_process(manager):
     pytest.fail("container outlived its TTL")
 
 
+def test_time_spent_before_the_container_starts_is_not_counted(monkeypatch):
+    slow = Manager()
+    listing = slow.list
+    monkeypatch.setattr(slow, "list", lambda: time.sleep(3) or listing())
+    box = slow.create(ttl=3)  # raised NotFound when the clock started too early
+    slow._remove(box.id)
+
+
 def test_expired_paused_sandbox_is_removed(manager):
     box = manager.create(ttl=3)
     manager.pause(box.id)

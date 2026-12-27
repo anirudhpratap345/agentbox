@@ -13,6 +13,7 @@ import subprocess
 import threading
 import time
 from dataclasses import asdict, dataclass
+from datetime import datetime
 
 LABEL = "agentbox.managed"
 WORKDIR = "/workspace"
@@ -177,6 +178,10 @@ class Manager:
             if labels.get(LABEL) != "1":
                 continue
             host = item["HostConfig"]
+            # Docker stamps Created after any image pull, just before the
+            # container's own timer starts. A time taken in create() would count
+            # the pull, and any wait for the lock, against the sandbox's TTL.
+            created = int(datetime.fromisoformat(item["Created"][:19] + "+00:00").timestamp())
             found.append(Sandbox(
                 id=item["Name"].removeprefix("/agentbox-"),
                 image=item["Config"]["Image"],
@@ -184,8 +189,8 @@ class Manager:
                 runtime=host["Runtime"],
                 network=host["NetworkMode"] != "none",
                 memory_mb=host["Memory"] // 2**20,
-                created_at=int(labels["agentbox.created"]),
-                expires_at=int(labels["agentbox.expires"]),
+                created_at=created,
+                expires_at=created + int(labels["agentbox.ttl"]),
             ))
         return found
 
@@ -208,7 +213,6 @@ class Manager:
         _number("ttl", ttl, 1, p.max_ttl)
 
         sandbox_id = secrets.token_hex(6)
-        now = int(time.time())
         # Both filesystems live in RAM and count towards the memory limit, so
         # a sandbox can never fill the host's disk.
         half = max(memory_mb // 2, 16)
@@ -216,8 +220,7 @@ class Manager:
             "run", "--detach", "--rm", "--init",
             "--name", self._name(sandbox_id), "--hostname", "sandbox",
             "--label", f"{LABEL}=1",
-            "--label", f"agentbox.created={now}",
-            "--label", f"agentbox.expires={now + ttl}",
+            "--label", f"agentbox.ttl={ttl}",
             "--user", KEEPER, "--workdir", WORKDIR,
             "--read-only",
             "--tmpfs", f"{WORKDIR}:rw,exec,nosuid,nodev,size={half}m,uid=1000,gid=1000,mode=0755",
@@ -301,12 +304,21 @@ class Manager:
         return self._exec(sandbox_id, command, stdin, env, timeout,
                           self.policy.max_output_bytes)
 
-    def _exec(self, sandbox_id, command, stdin, env, timeout, limit):
+    @staticmethod
+    def _argv(command):
         if isinstance(command, str):
             command = ["sh", "-c", command]
         if (not isinstance(command, (list, tuple)) or not command
                 or not all(isinstance(c, str) and "\0" not in c for c in command)):
             raise Invalid("command must be a string or a non-empty list of strings")
+        try:
+            "".join(command).encode()
+        except UnicodeEncodeError:
+            raise Invalid("command is not valid Unicode text") from None
+        return command
+
+    def _exec(self, sandbox_id, command, stdin, env, timeout, limit):
+        command = self._argv(command)
         args = ["docker", "exec", "--interactive", "--user", USER,
                 "--workdir", WORKDIR, "--env", f"HOME={WORKDIR}"]
         if env is not None and not isinstance(env, dict):
