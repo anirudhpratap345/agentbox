@@ -8,8 +8,10 @@ from .manager import (
     Sandbox,
     SandboxError,
 )
+from .recorder import Recorder
+from .store import Store
 
 __all__ = [
     "Conflict", "ExecResult", "Invalid", "Manager",
-    "NotFound", "Policy", "Sandbox", "SandboxError",
+    "NotFound", "Policy", "Recorder", "Sandbox", "SandboxError", "Store",
 ]

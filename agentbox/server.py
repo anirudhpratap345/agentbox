@@ -1,4 +1,8 @@
-"""A small JSON API over Manager. Every route but /healthz needs the token."""
+"""A small JSON API over Manager and Recorder.
+
+Every route but /healthz needs a token. The owner's token opens everything. A
+run's agent token opens only that run's exec and files routes.
+"""
 from __future__ import annotations
 
 import hmac
@@ -12,6 +16,9 @@ from urllib.parse import parse_qs, urlsplit
 from .manager import Conflict, Invalid, Manager, NotFound, SandboxError
 
 _ROUTE = re.compile(r"/sandboxes(?:/([^/]+)(?:/(exec|files|pause|resume))?)?")
+_RUN_ROUTE = re.compile(r"/runs(?:/([^/]+)(?:/(exec|files|steps)(?:/([0-9]{1,9})(?:/(files))?)?)?)?")
+_START = {"name", "image", "memory_mb", "cpus", "pids", "ttl"}
+_STEP = {"command", "timeout", "title"}
 _CREATE = {"image", "memory_mb", "cpus", "pids", "ttl", "network"}
 _EXEC = {"command", "stdin", "env", "timeout"}
 
@@ -86,9 +93,15 @@ class Handler(BaseHTTPRequestHandler):
         url, manager = urlsplit(self.path), self.server.manager
         if url.path == "/healthz":
             return self._send(200, {"ok": True})
-        given = self.headers.get("Authorization", "").encode()
-        if not hmac.compare_digest(given, f"Bearer {self.server.token}".encode()):
+        given = self.headers.get("Authorization", "")
+        owner = hmac.compare_digest(given.encode(), f"Bearer {self.server.token}".encode())
+        run = _RUN_ROUTE.fullmatch(url.path) if self.server.recorder else None
+        if not owner and not (
+                run and run[2] in ("exec", "files") and run[3] is None
+                and self.server.recorder.is_agent(run[1], given.removeprefix("Bearer "))):
             raise _HTTPError(401, "missing or wrong token")
+        if run:
+            return self._run_route(url, *run.groups())
         match = _ROUTE.fullmatch(url.path)
         if not match:
             raise _HTTPError(404, "no such route")
@@ -128,15 +141,54 @@ class Handler(BaseHTTPRequestHandler):
             case _:
                 raise _HTTPError(405, "method not allowed")
 
+    def _run_route(self, url, run_id, action, step, step_files):
+        recorder = self.server.recorder
+        # File names from a sandbox may not be valid UTF-8.
+        query = parse_qs(url.query, errors="surrogateescape")
+        path = query.get("path", [""])[0]
+        if step is not None:
+            if action != "steps":
+                raise _HTTPError(404, "no such route")
+            step, action = int(step), "step files" if step_files else "step"
+
+        match (self.command, bool(run_id), action):
+            case ("GET", False, None):
+                self._send(200, recorder.runs())
+            case ("POST", False, None):
+                self._send(201, recorder.start(**self._json(_START)))
+            case ("GET", True, None):
+                self._send(200, recorder.run(run_id))
+            case ("POST", True, "exec"):
+                data = self._json(_STEP)
+                if "command" not in data:
+                    raise _HTTPError(400, "command is required")
+                self._send(200, recorder.exec(run_id, data.pop("command"), **data).to_dict())
+            case ("GET", True, "files"):
+                self._send(200, recorder.read_file(run_id, path), "application/octet-stream")
+            case ("PUT", True, "files"):
+                self._send(200, {"step": recorder.write_file(run_id, path, self._body())})
+            case ("GET", True, "steps"):
+                try:
+                    after = int(query.get("after", ["-1"])[0])
+                except ValueError:
+                    raise _HTTPError(400, "after must be a step number") from None
+                self._send(200, recorder.steps(run_id, after))
+            case ("GET", True, "step"):
+                self._send(200, recorder.step(run_id, step))
+            case ("GET", True, "step files"):
+                self._send(200, recorder.file_at(run_id, step, path), "application/octet-stream")
+            case _:
+                raise _HTTPError(405, "method not allowed")
+
 
 class Server(ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, address, manager: Manager, token: str):
+    def __init__(self, address, manager: Manager, token: str, recorder=None):
         if not token:
             raise ValueError("a token is required")
         super().__init__(address, Handler)
-        self.manager, self.token = manager, token
+        self.manager, self.token, self.recorder = manager, token, recorder
         self._stop = threading.Event()
         threading.Thread(target=self._reap, daemon=True).start()
 

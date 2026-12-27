@@ -36,10 +36,35 @@ print(m.exec(box.id, ["python", "main.py"], timeout=10).stdout)
 m.delete(box.id)
 ```
 
+## Record a run
+
+A recorded run keeps every command, its output and its file changes. It outlives
+its sandbox: if that expires, the next command starts a new one with the same files.
+
+```sh
+agentbox start --name "Sales report" --from ./my-project   # prints the run's id
+agentbox step RUN --title "Run the tests" -- python -m pytest
+agentbox log                                               # steps of the latest run
+agentbox show RUN 1                                        # output and differences
+agentbox runs
+```
+
+- `--from` copies a folder in. It skips `.git` and links that lead outside.
+- One command runs at a time in a run. A second one is refused as busy.
+- Processes left running are stopped after each command, so a development server
+  can't stay up between steps.
+- Only `/workspace` is saved, up to 512 MB and 50,000 entries. If some files can't
+  be read, the step says so.
+- Recorded runs have no network access.
+- History is kept in `%LOCALAPPDATA%\agentbox` on Windows and
+  `~/.local/share/agentbox` elsewhere, or in `AGENTBOX_DATA`. **It is not encrypted,
+  and it can contain secrets that the agent printed or saved.**
+
 ## HTTP API
 
-`agentbox serve` listens on `127.0.0.1:8700`. It uses the token in
-`AGENTBOX_TOKEN`, or prints a new one. Send it as `Authorization: Bearer <token>`.
+`agentbox serve` listens on `127.0.0.1:8700`. It uses the owner token
+in `AGENTBOX_OWNER_TOKEN` (or the older `AGENTBOX_TOKEN`), or prints a new one. Send
+it as `Authorization: Bearer <token>`.
 
 | Request | Does |
 | --- | --- |
@@ -49,6 +74,23 @@ m.delete(box.id)
 | `PUT` or `GET /sandboxes/{id}/files?path=` | Write or read a file (raw body) |
 | `POST /sandboxes/{id}/pause`, `/resume` | Freeze, thaw |
 | `DELETE /sandboxes/{id}` | Delete |
+
+Recorded runs:
+
+| Request | Who | Does |
+| --- | --- | --- |
+| `POST /runs` | Owner | Start. Optional `name`, `image`, `memory_mb`, `cpus`, `pids`, `ttl` |
+| `GET /runs`, `GET /runs/{id}` | Owner | List, inspect |
+| `POST /runs/{id}/exec` | Agent, owner | Run and record `command`. Optional `timeout`, `title` |
+| `PUT` or `GET /runs/{id}/files?path=` | Agent, owner | Write (recorded) or read a file |
+| `GET /runs/{id}/steps?after=N` | Owner | Steps after step N |
+| `GET /runs/{id}/steps/{n}` | Owner | Output, files and differences |
+| `GET /runs/{id}/steps/{n}/files?path=` | Owner | A file as it was after that step |
+
+Starting a run also gives an **agent token** that works only on that run's `exec`
+and `files`. Give the agent this one, never the owner token. It restricts an agent
+that only has the HTTP API. An agent that can run commands on your computer can
+use Docker directly, and agentbox can't contain it.
 
 Callers can only use `python:3.12-slim` without network access unless you start
 the server with `--allow-image` or `--allow-network`. The API is plain HTTP, so
@@ -81,7 +123,8 @@ put TLS in front of it before exposing it beyond your machine.
 - A timed-out command takes every other process in that sandbox with it. If a
   fork bomb blocks that, the sandbox is restarted empty and the result has
   `reset: true`.
-- Images need `sh`, `cat`, `sleep`, `mkdir` and `dirname`.
+- Images need `sh`, `cat`, `sleep`, `mkdir` and `dirname`. Recorded runs also need
+  GNU `tar`.
 
 ## Tests
 
