@@ -418,7 +418,7 @@ address, such as `127.0.0.1:8700`.
 
 ## Development
 
-| File | Holds |a
+| File | Holds |
 | --- | --- |
 | [`agentbox/manager.py`](agentbox/manager.py) | Sandboxes and their limits |
 | [`agentbox/recorder.py`](agentbox/recorder.py) | Runs, steps, differences, undo and website approvals |
