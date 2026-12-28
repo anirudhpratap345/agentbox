@@ -4,30 +4,72 @@ See what an AI agent did, undo its mistakes, and decide which websites it can re
 
 ![The timeline of a run. The agent is on hold until its owner allows or blocks a website.](docs/timeline.png)
 
-agentbox runs an agent's commands in a locked-down Docker sandbox on your own
-computer, and records them:
+## What it is
 
-- **See every step.** Each command appears on a timeline with its output, the lines
+AI agents that write code also run commands: they install packages, edit files, delete
+things and download from the internet. If one makes a mistake on your computer, you may
+not see what it did, or be able to take it back.
+
+agentbox is a safer place for an agent to work, with a flight recorder attached. It is a
+command-line tool, a local web page and an HTTP API. The agent sends its commands to
+agentbox instead of running them on your computer. agentbox runs each one in a
+locked-down Docker sandbox, which is a container that can't see your own files, and
+records what happened.
+
+**It is not an AI agent that does your work.** You bring that agent, and agentbox
+contains it, records it and lets you step in.
+
+## What it does
+
+- **Runs commands in a sandbox.** The agent works on a copy of your project. Memory,
+  processor use and time are limited, and there is no network unless you allow it.
+- **Records every step.** Each command appears on a timeline with its output, the lines
   it added or removed, and the websites it used.
-- **Undo to any step.** The files go back to how they were then. An undo is a new
+- **Undoes any step.** The files go back to how they were then. An undo is a new
   step, so nothing is erased and you can undo an undo.
-- **Decide about websites.** The first time the agent wants one, its request is held
-  until you allow or block it.
-- **Get a second opinion.** A verifier, which is another AI agent, checks the work in a
-  sandbox of its own and says whether it does what you asked.
+- **Asks you about websites.** If you turn this on, the first time the agent wants a
+  website, its request is held until you allow or block it.
+- **Gets a second opinion.** A verifier, which is another AI agent, checks the work in a
+  sandbox of its own and says whether it does what you asked. This needs an AI model.
+- **Exports the result.** When you're happy with the files, save them as a zip.
+
+For example, an agent is asked to add currency conversion to a sales report. It wants to
+download exchange rates, so agentbox asks you first. Later it deletes the project's code
+by mistake. You see that on the timeline, press **Undo to here** on the step before, and
+the files return. Your original project was never touched.
 
 It runs on one machine and needs only Docker and Python's standard library.
 
+**Contents:** [What it is](#what-it-is) · [What it does](#what-it-does) · [Try it](#try-it) · [How it works](#how-it-works) ·
+[Connect your own agent](#connect-your-own-agent) · [Record a run](#record-a-run) ·
+[Ask before a website](#ask-before-a-website) ·
+[Have an AI check the work](#have-an-ai-check-the-work) ·
+[Sandboxes without recording](#use-a-sandbox-without-recording) ·
+[Commands and settings](#commands-and-settings) · [HTTP API](#http-api) ·
+[Security](#what-a-sandbox-restricts) · [Fixing problems](#fixing-problems) ·
+[Development](#development)
+
 ## Try it
 
-You need Python 3.10 or newer and Docker (28 or newer to ask about websites). From
-this folder:
+You need:
+
+- Python 3.10 or newer
+- Docker, running. Asking about websites needs version 28 or newer.
+- Windows or Linux. It hasn't been tested on macOS.
 
 ```sh
+git clone https://github.com/anirudhpratap345/agentbox.git
+cd agentbox
 pip install -e .
-agentbox doctor
+docker pull python:3.12-slim     # the image that sandboxes use
+agentbox doctor                  # checks Docker
 agentbox serve                   # prints a link; open it in a browser
-python examples/demo_agent.py    # in another terminal: a scripted agent to watch
+```
+
+Then, in a second terminal in the same folder, start a scripted agent to watch:
+
+```sh
+python examples/demo_agent.py
 ```
 
 The demo needs no AI model or API key. This is its story, and the
@@ -53,6 +95,9 @@ flowchart LR
     S --> G[Network gate]
     G -->|asks| T
     G -->|if allowed| I[Internet]
+    H -->|copy of the files| V[Verifier agent]
+    V --> VS[Its own sandbox, no network]
+    V -->|verdict| T
 ```
 
 - **Recorder:** runs one command at a time, then copies the workspace files out.
@@ -61,6 +106,7 @@ flowchart LR
 - **Undo:** loads the saved files into a fresh sandbox and checks them before it
   removes the old one. That also stops leftover processes.
 - **Network gate:** the sandbox's only way out, on an isolated Docker network.
+- **Verifier:** a second AI agent that tests a copy of the files and gives its opinion.
 
 ### Speed
 
@@ -76,6 +122,50 @@ files.
 Measured with `python examples/measure.py` on a laptop with an AMD Ryzen 5 5600H and
 8 GB of memory, on Windows 11 with Docker Desktop (engine 29.10.2). These runs had no
 network. With `--network ask`, each command also starts a gate, which takes longer.
+
+## Connect your own agent
+
+agentbox doesn't include the agent that does the work. Any program that can send HTTP
+requests can use it.
+
+1. Start `agentbox serve`.
+2. Start a run with the owner token. The reply holds the run's `id` and an `agent_token`:
+
+   ```sh
+   curl -X POST http://127.0.0.1:8700/runs \
+     -H "Authorization: Bearer $OWNER_TOKEN" \
+     -d '{"name": "Sales report", "network": "ask"}'
+   ```
+
+3. Give your agent only the `id` and the `agent_token`. When its model wants to run a
+   command, send it here, and give the output back to the model:
+
+   ```python
+   import json, urllib.request
+
+   def run_command(run_id, agent_token, command, title=None):
+       request = urllib.request.Request(
+           f"http://127.0.0.1:8700/runs/{run_id}/exec",
+           json.dumps({"command": command, "title": title}).encode(),
+           {"Authorization": f"Bearer {agent_token}"})
+       with urllib.request.urlopen(request, timeout=300) as response:
+           return json.load(response)  # step, exit_code, stdout, stderr and more
+   ```
+
+Each call becomes a step on the timeline. A long timeout matters, because the call also
+waits while you decide about a website. [`examples/demo_agent.py`](examples/demo_agent.py)
+is a complete example.
+
+To record commands from Python without the server:
+
+```python
+from agentbox import Recorder
+
+r = Recorder()
+run = r.start("Sales report", "./my-project")
+r.exec(run["id"], "python -m pytest", title="Run the tests")
+r.undo(run["id"], 0)          # back to the starting files
+```
 
 ## Record a run
 
@@ -149,7 +239,7 @@ agentbox verify RUN --task "Add currency conversion to the sales report"
 ```
 
 It needs an AI model with an OpenAI-style chat API that supports tool calls. Set these
-before you start `agentbox serve`:
+in the terminal where you start `agentbox serve`:
 
 | Variable | Holds |
 | --- | --- |
@@ -160,6 +250,14 @@ before you start `agentbox serve`:
 Other addresses: Gemini `https://generativelanguage.googleapis.com/v1beta/openai`, Groq
 `https://api.groq.com/openai/v1`, OpenRouter `https://openrouter.ai/api/v1`, and Ollama
 `http://localhost:11434/v1`.
+
+```sh
+export AGENTBOX_MODEL_KEY=...        # Linux
+$env:AGENTBOX_MODEL_KEY = "..."      # Windows PowerShell
+```
+
+The tests use a scripted stand-in for the model. The verifier has not been tried with a
+real one yet, so how good its verdicts are is unknown.
 
 - It works in a new sandbox without network access, and never changes the run.
 - It can't report a pass unless a command it ran succeeded. You can read every command.
@@ -198,6 +296,33 @@ m.write_file(box.id, "main.py", b"print(6 * 7)")
 print(m.exec(box.id, ["python", "main.py"], timeout=10).stdout)
 m.delete(box.id)
 ```
+
+## Commands and settings
+
+| Command | Does |
+| --- | --- |
+| `agentbox doctor` | Check Docker, the isolation level and the network gate |
+| `agentbox serve` | Start the timeline page and HTTP API. Options: `--host`, `--port`, `--allow-image`, `--allow-network` |
+| `agentbox start` | Start a recorded run and print its id. Options: `--name`, `--from`, `--network ask`, `--ttl` |
+| `agentbox step RUN -- COMMAND` | Run and record a command. Options: `--title`, `--timeout` |
+| `agentbox runs`, `log`, `show` | List runs, list steps, show one step |
+| `agentbox undo RUN --to N` | Put the files back to how they were after step N |
+| `agentbox verify RUN` | Have an AI check the work. Options: `--step`, `--task` |
+| `agentbox export RUN --to FILE.zip` | Save the files. Option: `--step` |
+| `agentbox forget RUN` | Delete a run and its history. Option: `--yes` |
+| `agentbox run -- COMMAND` | Run one command in a throwaway sandbox |
+| `agentbox create`, `exec`, `put`, `get`, `ls`, `pause`, `resume`, `rm` | Manage a sandbox yourself |
+
+`start`, `run` and `create` also take `--image`, `--memory` (512 MB unless you change it),
+`--cpus` (1) and `--pids` (128). A command stops after 30 seconds unless you set
+`--timeout`. Add `--help` to any command for the details.
+
+| Environment variable | Holds |
+| --- | --- |
+| `AGENTBOX_DATA` | The folder for the history |
+| `AGENTBOX_OWNER_TOKEN` | The owner token for `serve`. Without it, each start makes a new one |
+| `AGENTBOX_RUNTIME` | The Docker runtime, such as `runsc` for gVisor |
+| `AGENTBOX_MODEL_URL`, `AGENTBOX_MODEL`, `AGENTBOX_MODEL_KEY` | The [verifier's model](#have-an-ai-check-the-work) |
 
 ## HTTP API
 
@@ -269,6 +394,7 @@ address, such as `127.0.0.1:8700`.
 - **What has already left.** Undo restores files in `/workspace`. It can't take back a
   web request or a sent message.
 - **Secrets in the history.** It keeps what the agent printed or saved, unencrypted.
+- **A wrong verdict.** The verifier is an AI model. It can miss a bug or be tricked.
 
 ## Good to know
 
@@ -279,7 +405,31 @@ address, such as `127.0.0.1:8700`.
 - Images need `sh`, `cat`, `sleep`, `mkdir` and `dirname`. Recorded runs also need
   GNU `tar`.
 
-## Tests
+## Fixing problems
+
+| What you see | What to do |
+| --- | --- |
+| It can't connect to Docker | Start Docker, then run `agentbox doctor` |
+| `doctor` reports a problem with asking about websites | Update Docker to version 28 or newer |
+| The page says to open the link | Open the newest link that `agentbox serve` printed. A restart makes a new token unless you set `AGENTBOX_OWNER_TOKEN` |
+| The demo or a run doesn't appear on the page | Use the same `AGENTBOX_DATA` in both terminals |
+| A website request is refused before you see it | Keep `agentbox serve` running and the page open. A request waits 2 minutes |
+| **Verify** says that it needs a model | Set the three `AGENTBOX_MODEL` variables, then restart `agentbox serve` |
+
+## Development
+
+| File | Holds |a
+| --- | --- |
+| [`agentbox/manager.py`](agentbox/manager.py) | Sandboxes and their limits |
+| [`agentbox/recorder.py`](agentbox/recorder.py) | Runs, steps, differences, undo and website approvals |
+| [`agentbox/store.py`](agentbox/store.py) | The history: SQLite, and the stored file versions |
+| [`agentbox/gateway.py`](agentbox/gateway.py) | The network gate, which runs in its own container |
+| [`agentbox/verifier.py`](agentbox/verifier.py) | The verifier agent |
+| [`agentbox/server.py`](agentbox/server.py), [`timeline.html`](agentbox/timeline.html) | The HTTP API and the page |
+| [`agentbox/cli.py`](agentbox/cli.py) | The commands |
+| [`PLAN.md`](PLAN.md), [`UI_PLAN.md`](UI_PLAN.md) | The design and the reasons for it |
+
+To run the tests:
 
 ```sh
 pip install -e ".[dev]"
