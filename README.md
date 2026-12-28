@@ -264,7 +264,8 @@ real one yet, so how good its verdicts are is unknown.
 - **The verdict is advice.** The model can be wrong, and text that the agent left in a
   file could trick it. A verdict never undoes a step or allows a website.
 - **It sends the task, the agent's commands and file contents to the provider**, which
-  may charge you. A review stops after 25 turns or about 10 minutes.
+  may charge you. A review stops after 25 turns, or at the first
+  turn after 10 minutes.
 - The key goes only to that address. It is never saved or put in a sandbox.
 - `agentbox verify` exits with 0 for pass, 1 for fail, 3 for unsure and 125 if the
   review didn't finish.
@@ -414,6 +415,7 @@ address, such as `127.0.0.1:8700`.
 | The page says to open the link | Open the newest link that `agentbox serve` printed. A restart makes a new token unless you set `AGENTBOX_OWNER_TOKEN` |
 | The demo or a run doesn't appear on the page | Use the same `AGENTBOX_DATA` in both terminals |
 | A website request is refused before you see it | Keep `agentbox serve` running and the page open. A request waits 2 minutes |
+| The verifier says that the provider did not answer | The provider is slow or busy. Try again later, or set `AGENTBOX_MODEL` to another model |
 | **Verify** says that it needs a model | Set the three `AGENTBOX_MODEL` variables, then restart `agentbox serve` |
 
 ## Development

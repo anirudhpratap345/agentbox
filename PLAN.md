@@ -422,12 +422,12 @@ first five stages, at the owner's request.
 - The owner starts each review, because it costs money and sends files to the provider.
 - Turns, time and output are capped. Every command it ran is kept as its evidence.
 
-- [ ] A review runs in its own sandbox and leaves the run as it was.
-- [ ] A pass without evidence is refused. So are malformed answers.
-- [ ] The key appears nowhere outside the request to the model.
-- [ ] An agent token can't start or read a review.
-- [ ] Provider errors, a forgotten run and a stopped AgentBox each end the review clearly.
-- [ ] The page starts a review, and shows its progress and verdict.
+- [x] A review runs in its own sandbox and leaves the run as it was.
+- [x] A pass without evidence is refused. So are malformed answers.
+- [x] The key appears nowhere outside the request to the model.
+- [x] An agent token can't start or read a review.
+- [x] Provider errors, a forgotten run and a stopped AgentBox each end the review clearly.
+- [x] The page starts a review, and shows its progress and verdict.
 
 **Checkpoint:** a real model reviews the demo run.
 

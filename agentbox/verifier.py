@@ -27,7 +27,7 @@ from .recorder import _when, undone
 MAX_TURNS = 25
 MAX_SECONDS = 600
 COMMAND_SECONDS = 60
-CALL_SECONDS = 90
+CALL_SECONDS = 180  # a busy provider can take minutes to answer
 MAX_REPLY = 2_000_000
 MAX_OUTPUT = 8_000  # characters of one command's output that the model sees
 MAX_DIFF = 30_000
@@ -127,6 +127,11 @@ class Model:
                     detail = e.read(2000).decode(errors="replace")
                 raise SandboxError(self._hide(f"{self.host} answered {e.code}: {detail[:500]}")) from None
             except (OSError, http.client.HTTPException) as e:
+                if isinstance(getattr(e, "reason", e), TimeoutError):
+                    if attempt < 1:
+                        continue
+                    raise SandboxError(f"{self.host} did not answer within {CALL_SECONDS} seconds, twice."
+                                       " It may be busy: try again later, or another model") from None
                 raise SandboxError(self._hide(f"could not reach {self.host}: {e}")) from None
         try:
             data = json.loads(data)

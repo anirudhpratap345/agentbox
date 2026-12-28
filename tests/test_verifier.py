@@ -7,7 +7,7 @@ import time
 
 import pytest
 
-from agentbox import Conflict, Invalid, Model, NotFound, Verifier
+from agentbox import Conflict, Invalid, Model, NotFound, SandboxError, Verifier
 from agentbox import verifier as module
 from agentbox.server import Server
 from test_recorder import cli, kinds, rec, run, sandbox  # noqa: F401 (fixtures)
@@ -168,6 +168,22 @@ def test_provider_errors_end_the_review_clearly(rec, run, check, fake, monkeypat
     elsewhere.server_close()
     dead = Verifier(rec, Model(elsewhere.url, "gone", KEY)).verify(run)
     assert dead["status"] == "error" and "could not reach" in dead["summary"]
+
+
+def test_a_slow_provider_gets_a_second_try(fake, monkeypatch):
+    monkeypatch.setattr(module, "CALL_SECONDS", 1)
+    model, messages = Model(fake.url, "fake-1", KEY), [{"role": "user", "content": "Hi"}]
+
+    def slow():
+        time.sleep(2)
+        return verdict("pass")
+
+    fake.script = [slow, verdict("pass")]
+    assert model.ask(messages)[1] == 100 and len(fake.got) == 2
+    fake.script = [slow]
+    with pytest.raises(SandboxError, match="did not answer within 1 seconds, twice"):
+        model.ask(messages)
+    assert len(fake.got) == 4  # it doesn't wait forever
 
 
 def test_only_a_safe_address_is_used(monkeypatch):
